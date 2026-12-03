@@ -1,0 +1,7 @@
+/target/
+*.dmg
+/GitGui.app/
+/GitGui
+/shots/
+MECHANICS.md
+mechanics.json

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GitGui
+Comment=A desktop workspace for Git repositories
+Exec=GitGui
+Icon=gitgui
+Terminal=false
+Categories=Development;RevisionControl;
+StartupWMClass=gitgui

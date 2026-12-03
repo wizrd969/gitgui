@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+case ${1:-} in
+    --install)
+        : "${APPIMAGE:?Run the AppImage itself to install GitGui}"
+        ;;
+    --help)
+        "$appdir/usr/bin/GitGui" --help
+        echo '  --install  Install this AppImage for your user and add GitGui to the applications menu.'
+        exit 0
+        ;;
+    *)
+        exec "$appdir/usr/bin/GitGui" "$@"
+        ;;
+esac
+
+bin_dir="$HOME/.local/bin"
+case ${XDG_DATA_HOME:-} in
+    /*) data_dir=$XDG_DATA_HOME ;;
+    *)  data_dir="$HOME/.local/share" ;;
+esac
+mkdir -p "$bin_dir"
+stage=$(mktemp -d "$bin_dir/.gitgui.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+
+# Replace the image by rename so a running copy can also update itself.
+install -m 755 "$APPIMAGE" "$stage/gitgui.AppImage"
+mv -fT "$stage/gitgui.AppImage" "$bin_dir/gitgui.AppImage"
+install -Dm 644 "$appdir/gitgui.png" "$data_dir/icons/hicolor/512x512/apps/gitgui.png"
+launch='exec ~/.local/bin/gitgui.AppImage'
+if ! mountpoint -q "$appdir"; then
+    launch="$launch --appimage-extract-and-run"
+fi
+sed "s|^Exec=.*|Exec=/bin/sh -c \"$launch\"|" \
+    "$appdir/gitgui.desktop" > "$stage/gitgui.desktop"
+install -Dm 644 "$stage/gitgui.desktop" "$data_dir/applications/gitgui.desktop"
+echo 'GitGui is installed. Open it from the applications menu.'

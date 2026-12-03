@@ -1,0 +1,65 @@
+FROM rust:1.100-slim-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc-mingw-w64-x86-64-win32 gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+        pkg-config libwayland-dev libxkbcommon-dev \
+        libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add x86_64-pc-windows-gnu aarch64-unknown-linux-gnu aarch64-pc-windows-gnullvm
+
+COPY --from=mstorsjo/llvm-mingw:20261117 /opt/llvm-mingw /opt/llvm-mingw
+ENV PATH="${PATH}:/opt/llvm-mingw/bin" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang
+
+WORKDIR /build
+COPY . .
+# Cargo uses mtimes in the shared target cache, even when building an older checkout.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=gitgui-cross-target,target=/build/target,sharing=locked \
+    touch src/main.rs \
+    && cargo build --locked --release \
+        --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-gnu \
+        --target aarch64-unknown-linux-gnu --target aarch64-pc-windows-gnullvm \
+    && target/x86_64-unknown-linux-gnu/release/GitGui --help \
+    && install -D target/x86_64-unknown-linux-gnu/release/GitGui /appdirs/x86_64/usr/bin/GitGui \
+    && install -D target/x86_64-pc-windows-gnu/release/GitGui.exe /out/windows-x86_64/gitgui-x86_64.exe \
+    && install -D target/aarch64-unknown-linux-gnu/release/GitGui /appdirs/arm64/usr/bin/GitGui \
+    && install -D target/aarch64-pc-windows-gnullvm/release/GitGui.exe /out/windows-arm64/gitgui-arm64.exe
+
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tool-amd64
+ADD --chmod=755 --checksum=sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 \
+    https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage /tools/appimagetool
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tool-arm64
+ADD --chmod=755 --checksum=sha256:f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 \
+    https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage /tools/appimagetool
+
+FROM --platform=$BUILDPLATFORM tool-${BUILDARCH} AS appimage
+RUN apt-get update && apt-get install -y --no-install-recommends file desktop-file-utils \
+    && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
+    https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 /tools/runtime-x86_64
+ADD --checksum=sha256:00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 \
+    https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64 /tools/runtime-arm64
+COPY --from=build /appdirs /appdirs
+COPY resources/linux /assets
+COPY resources/icon.png /assets/gitgui.png
+ENV APPIMAGE_EXTRACT_AND_RUN=1
+RUN set -eu; \
+    for arch in x86_64 arm64; do \
+        appdir="/appdirs/$arch"; \
+        install -m 755 /assets/AppRun "$appdir/AppRun"; \
+        install -m 644 /assets/gitgui.desktop /assets/gitgui.png "$appdir/"; \
+        mkdir -p "/out/linux-$arch"; \
+        /tools/appimagetool --runtime-file "/tools/runtime-$arch" \
+            "$appdir" "/out/linux-$arch/gitgui-$arch.AppImage"; \
+    done; \
+    arch=$(uname -m); \
+    if [ "$arch" = aarch64 ]; then arch=arm64; fi; \
+    "/out/linux-$arch/gitgui-$arch.AppImage" --install; \
+    desktop-file-validate "$HOME/.local/share/applications/gitgui.desktop"; \
+    grep -q -- --appimage-extract-and-run "$HOME/.local/share/applications/gitgui.desktop"; \
+    "$HOME/.local/bin/gitgui.AppImage" --help
+
+FROM scratch
+COPY --from=build /out/ /
+COPY --from=appimage /out/ /

@@ -1,0 +1,35 @@
+[package]
+name = "GitGui"
+version = "1.0.0"
+edition = "2021"
+description = "A desktop workspace for Git repositories"
+license = "AGPL-3.0-only"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }
+libc = "0.2"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+ttf-parser = "0.25"
+url = "2"
+percent-encoding = "2"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSScreen", "NSButton", "NSControl", "NSResponder", "NSBitmapImageRep", "NSImageRep", "NSFont", "NSGraphics", "NSGraphicsContext", "NSAttributedString", "NSStringDrawing", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+x11rb = { version = "0.13", features = ["randr"] }
+
+[profile.dev]
+debug = 0
