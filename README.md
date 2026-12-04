@@ -6,6 +6,8 @@
 
 <p align="center">A desktop Git client written in Rust for macOS, Windows, and Linux.</p>
 
+![GitGui showing the Field Atlas commit graph, with the selected commit and its changed files on the right](resources/field-atlas.png)
+
 ## Requirements
 
 The full feature set requires **Git 2.38.0 or later** on your `PATH`. Run `git --version` to check. The interface needs a graphics driver with OpenGL support. Install Git LFS if your repositories use it.
