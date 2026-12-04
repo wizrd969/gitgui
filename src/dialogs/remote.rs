@@ -2,6 +2,59 @@ use super::{form_options, modal};
 use crate::{operations::RemoteForm, paint::*};
 use eframe::egui::{self, vec2, Align, Key, RichText, TextEdit, Ui};
 
+impl crate::credentials::Request {
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<bool> {
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+        let user_id = egui::Id::new("https-username");
+        let pass_id = egui::Id::new("https-password");
+        modal(ctx, "HTTPS sign-in", 420., &mut open, |ui| {
+            ui.label(format!("Sign in to {}", self.origin));
+            ui.add_space(6.);
+            let first = !ui.is_sizing_pass() && std::mem::take(&mut self.focus);
+            let label = ui.label("Username");
+            let user = ui
+                .add(
+                    TextEdit::singleline(&mut self.username)
+                        .id(user_id)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+            let label = ui.label("Password or access token");
+            let pass = ui
+                .add(
+                    TextEdit::singleline(&mut self.password)
+                        .id(pass_id)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            if first && self.username.is_empty() {
+                user.request_focus();
+            } else if first || user.lost_focus() && enter {
+                pass.request_focus();
+            }
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                let ready = self.ready();
+                let button = Positive.button("Sign in").min_size(vec2(72., 28.));
+                submit =
+                    ui.add_enabled(ready, button).clicked() || ready && pass.lost_focus() && enter;
+                cancel = super::dialog_button(ui, "Cancel", Neutral);
+            });
+        });
+        if !open || cancel || submit {
+            // egui's text undo history can otherwise outlive the password field.
+            ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(pass_id));
+            Some(open && !cancel && submit)
+        } else {
+            None
+        }
+    }
+}
+
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> bool {
     let caption = ui.label(RichText::new(label).font(bold_font(14.)));
     let id = egui::Id::new(("add-remote", label));

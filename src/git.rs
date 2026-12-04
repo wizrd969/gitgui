@@ -13,6 +13,25 @@ pub fn args(values: &[&str]) -> Vec<OsString> {
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
+pub fn callback_executable() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // With an explicitly invoked glibc loader, /proc/self/exe points to ld-linux.
+    #[cfg(target_os = "linux")]
+    let exe = std::env::var_os("APPDIR")
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .filter(|dir| exe.starts_with(dir.join("usr/lib/glibc")))
+        .map_or(exe, |dir| dir.join("AppRun"));
+    #[cfg(test)]
+    let exe = {
+        let name = format!("{}{}", crate::APP_NAME, std::env::consts::EXE_SUFFIX);
+        exe.ancestors()
+            .skip(1)
+            .map(|dir| dir.join(&name))
+            .find(|bin| bin.is_file())
+            .ok_or("Build GitGui before testing Git callbacks.")?
+    };
+    Ok(exe)
+}
 pub fn txt(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -103,6 +122,7 @@ pub fn command(root: &Path) -> Command {
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C");
+    crate::credentials::configure(&mut c);
     c
 }
 pub fn console_command(root: &Path) -> Command {

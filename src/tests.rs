@@ -215,6 +215,125 @@ fn wait_for_job(app: &mut Workspace) {
 }
 
 #[test]
+fn https_credentials_prompt_resumes_or_cancels_the_waiting_fetch() {
+    let tmp = temp();
+    let root = tmp.path().join("client");
+    let server = tmp.path().join("server");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&server).unwrap();
+    let root = root.as_path();
+    init(root);
+    init(&server);
+    change(&server, "file", "content", "Remote commit");
+    // Run Git's HTTPS credential exchange and serve a real fetch without a network or keychain.
+    git(root, &["config", "credential.helper", ""]).unwrap();
+    git(root, &["config", "protocol.ext.allow", "always"]).unwrap();
+    let remote = "ext::sh .git/test-login %S";
+    git(root, &["remote", "add", "origin", remote]).unwrap();
+    let token = "test $'&= token";
+    fs::write(root.join(".git/test-login"), format!(
+        "set -eu\nreply=$(printf 'protocol=https\\nhost=login.example.invalid:8443\\n\\n' | git credential fill)\n\
+         printf '%s\\n' \"$reply\" | grep -Fxq username=demo\n\
+         printf '%s\\n' \"$reply\" | grep -Fxq {}\nexec \"$1\" {}\n",
+        git::shell_quote(&format!("password={token}")), git::shell_quote(&server.to_string_lossy())
+    )).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("preview.png")));
+    for cancel in [false, true] {
+        if cancel {
+            git(root, &["config", "credential.username", "demo"]).unwrap();
+            change(&server, "second", "content", "Next remote commit");
+        }
+        app.transfer(Action::Fetch);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while find_label(
+            &frame(&mut app, &ctx, vec![]),
+            ctx.screen_rect(),
+            "Sign in to https://login.example.invalid:8443",
+        )
+        .is_none()
+        {
+            assert!(
+                app.busy() && std::time::Instant::now() < deadline,
+                "Missing HTTPS prompt"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if cancel {
+            assert!(ctx.memory(|m| m.has_focus("https-password".into())));
+            send_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        } else {
+            assert!(ctx.memory(|m| m.has_focus("https-username".into())));
+            frame(&mut app, &ctx, vec![egui::Event::Text("demo".into())]);
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(ctx.memory(|m| m.has_focus("https-password".into())));
+            let output = frame(&mut app, &ctx, vec![egui::Event::Text(token.into())]);
+            assert!(!output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text().contains(token))));
+            if let Some(path) = std::env::var_os("GITGUI_SIGN_IN_SCREENSHOT") {
+                let preview = egui::Context::default();
+                paint::configure(&preview);
+                screenshot::render_workspace(
+                    Path::new(&path),
+                    &preview,
+                    &mut app,
+                    Default::default(),
+                )
+                .unwrap();
+            }
+            click_label(&mut app, &ctx, "Sign in");
+        }
+        wait_for_job(&mut app);
+        let entry = app.logs.last().unwrap();
+        assert_eq!(
+            entry.error_summary.is_some(),
+            cancel,
+            "{}",
+            entry.details.text
+        );
+        assert!(!entry.details.text.contains(token));
+        assert_eq!(
+            git(root, &["log", "-1", "--format=%s", "origin/main"]).unwrap(),
+            "Remote commit"
+        );
+        assert_eq!(git(root, &["remote", "get-url", "origin"]).unwrap(), remote);
+    }
+
+    git(
+        root,
+        &[
+            "config",
+            "--add",
+            "credential.helper",
+            "store --file=.git/test-credentials",
+        ],
+    )
+    .unwrap();
+    git::execute(root, &["credential", "approve"], Some(
+        format!("protocol=https\nhost=login.example.invalid:8443\nusername=demo\npassword={token}\n\n").as_bytes()
+    )).unwrap();
+    app.transfer(Action::Fetch);
+    wait_for_job(&mut app);
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%s", "origin/main"]).unwrap(),
+        "Next remote commit"
+    );
+}
+
+#[test]
 fn interface_uses_open_sans_and_code_stays_monospaced() {
     let ctx = egui::Context::default();
     paint::configure(&ctx);

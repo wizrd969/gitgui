@@ -3,6 +3,7 @@ mod avatar;
 mod chrome;
 mod code_editor;
 mod comparison;
+mod credentials;
 mod dialogs;
 mod diff;
 mod drag;
@@ -97,6 +98,15 @@ impl Workspace {
 }
 fn main() {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if argv.first().is_some_and(|s| s == "--credential-helper") {
+        if argv.get(1).is_some_and(|s| s == "get") {
+            if let Err(e) = credentials::helper() {
+                eprintln!("Could not open HTTPS sign-in: {e}");
+                println!("quit=true");
+            }
+        }
+        return;
+    }
     if let Some(mode) = argv
         .first()
         .and_then(|s| s.to_str())

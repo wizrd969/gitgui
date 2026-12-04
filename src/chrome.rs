@@ -78,6 +78,9 @@ impl Workspace {
                 self.error_banner(ui);
                 ui.add_enabled_ui(idle, |ui| self.center(ui));
             });
+        if self.show_sign_in(ctx) {
+            return;
+        }
         self.show_ref_menu(ctx);
         self.dialogs(ctx);
         self.activity_window(ctx);

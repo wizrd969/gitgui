@@ -215,6 +215,7 @@ pub struct BranchEdit {
 }
 struct Job {
     rx: Receiver<Result<(Done, Option<Undo>)>>,
+    credentials: Option<crate::credentials::Session>,
     operation: Operation,
     started: f64,
     kind: R,
@@ -1306,10 +1307,14 @@ impl Workspace {
             })
             .map(|fetch| fetch.result.clone());
         let name = operation.label().to_owned();
+        let (credentials, endpoint) = crate::credentials::Session::new().ok().unzip();
         self.poll = None;
         std::thread::spawn(move || {
             if let Some(fetch) = pending_fetch {
                 let _ = fetch.wait();
+            }
+            if let Some(endpoint) = endpoint {
+                endpoint.install();
             }
             let result = git::tracked(&root, &name, kind, || {
                 let done = work(&root)?;
@@ -1324,6 +1329,7 @@ impl Workspace {
         });
         self.job = Some(Job {
             rx,
+            credentials,
             operation,
             started: self.ctx.input(|i| i.time),
             kind,
@@ -1584,6 +1590,9 @@ impl Workspace {
         }
     }
     pub fn poll_jobs(&mut self) {
+        if let Some(session) = self.job.as_mut().and_then(|j| j.credentials.as_mut()) {
+            session.poll();
+        }
         if let Some(result) = self.job.as_ref().and_then(|j| match j.rx.try_recv() {
             Ok(r) => Some(r),
             Err(mpsc::TryRecvError::Disconnected) => Some(Err("Git command interrupted.".into())),
@@ -1670,7 +1679,11 @@ impl Workspace {
                                 self.jump = Some(id);
                             }
                         }
-                        if let Some(target) = d.push {
+                        if let Some(target) = d.push.filter(|_| {
+                            !j.credentials
+                                .as_ref()
+                                .is_some_and(|session| session.canceled())
+                        }) {
                             self.submit(target.clone());
                             if let Some(job) = &mut self.job {
                                 job.retry_push = Some(target);
@@ -1759,6 +1772,28 @@ impl Workspace {
             self.refresh_in_background();
         }
         self.ctx.request_repaint_after(Duration::from_secs(2));
+    }
+
+    pub(super) fn show_sign_in(&mut self, ctx: &egui::Context) -> bool {
+        let Some(session) = self.job.as_mut().and_then(|job| job.credentials.as_mut()) else {
+            return false;
+        };
+        let Some(request) = session.active.as_mut() else {
+            return false;
+        };
+        if let Some(submit) = request.show(ctx) {
+            let result = if submit {
+                request.submit()
+            } else {
+                session.cancel();
+                Ok(())
+            };
+            session.active = None;
+            if let Err(e) = result {
+                self.report_error("HTTPS sign-in", e.to_string());
+            }
+        }
+        true
     }
 
     pub(super) fn poll_auto_fetch(&mut self, now: Instant) {
