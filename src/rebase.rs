@@ -365,6 +365,12 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String> {
     let plan = dir.join("gitgui-rebase.json");
     if plan.is_file() && args.first() == Some(&"rebase") {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // With an explicitly invoked glibc loader, /proc/self/exe points to ld-linux.
+        #[cfg(target_os = "linux")]
+        let exe = std::env::var_os("APPDIR")
+            .and_then(|dir| fs::canonicalize(dir).ok())
+            .filter(|dir| exe.starts_with(dir.join("usr/lib/glibc")))
+            .map_or(exe, |dir| dir.join("AppRun"));
         // Git needs the application's editor entry point when running the unit-test harness.
         #[cfg(test)]
         let exe = {

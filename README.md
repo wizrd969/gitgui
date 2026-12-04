@@ -20,13 +20,15 @@ Choose the package for your system and processor from releases.
 | --- | --- | --- |
 | macOS 11.0 Big Sur or later | — | `gitgui-arm64.dmg` (Apple Silicon) |
 | Windows 10 or later | `gitgui-x86_64.exe` | `gitgui-arm64.exe` |
-| Linux with glibc 2.35 or later and X11 or Wayland | `gitgui-x86_64.AppImage` | `gitgui-arm64.AppImage` |
+| GNU/Linux with X11 or Wayland | `gitgui-x86_64.AppImage` | `gitgui-arm64.AppImage` |
 
 The macOS and Windows downloads lack a verified publisher signature, so you may need to approve the first launch.
 
 On macOS, open the disk image, drag **GitGui** into **Applications**, and try to open it. If macOS cannot verify the developer, go to **System Settings → Privacy & Security**, select **Open Anyway** for GitGui, and confirm. On macOS 11 and 12, the button is under **System Preferences → Security & Privacy → General**. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
 
 On Windows, run the downloaded executable. If Microsoft Defender SmartScreen shows **Windows protected your PC**, select **More info**, then **Run anyway**. [Microsoft’s SmartScreen guide](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+
+The Linux AppImages include glibc 2.35 and its loader. On systems with a newer glibc, GitGui uses the system version for compatibility with the graphics driver. Git is provided by the system.
 
 On Linux, run these commands from the download directory, substituting your AppImage filename.
 

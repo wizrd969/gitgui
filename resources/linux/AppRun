@@ -2,17 +2,38 @@
 set -eu
 
 appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+run_gitgui() {
+    exe=$appdir/usr/bin/GitGui
+    # Host graphics drivers can require symbols newer than the bundled glibc.
+    host=$(getconf GNU_LIBC_VERSION 2>/dev/null || :)
+    case $host in
+        'glibc '*)
+            version=${host#glibc }
+            major=${version%%.*}
+            minor=${version#*.}
+            if [ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "${minor%%.*}" -gt 35 ]; }; then
+                # The native ELF interpreter may be installed at a nonstandard path.
+                if "$exe" --help >/dev/null 2>&1; then exec "$exe" "$@"; fi
+            fi
+            ;;
+    esac
+    export APPDIR="$appdir"
+    glibc=$appdir/usr/lib/glibc
+    exec "$glibc"/ld-linux-*.so.* \
+        --library-path "$glibc:$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$exe" "$@"
+}
+
 case ${1:-} in
     --install)
         : "${APPIMAGE:?Run the AppImage itself to install GitGui}"
         ;;
     --help)
-        "$appdir/usr/bin/GitGui" --help
+        (run_gitgui --help)
         echo '  --install  Install this AppImage for your user and add GitGui to the applications menu.'
         exit 0
         ;;
     *)
-        exec "$appdir/usr/bin/GitGui" "$@"
+        run_gitgui "$@"
         ;;
 esac
 

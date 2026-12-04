@@ -33,20 +33,52 @@ FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tool-arm64
 ADD --chmod=755 --checksum=sha256:f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 \
     https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage /tools/appimagetool
 
+FROM --platform=$BUILDPLATFORM ubuntu:22.04 AS glibc
+RUN dpkg --add-architecture amd64 && dpkg --add-architecture arm64 \
+    && printf 'deb [arch=amd64] http://archive.ubuntu.com/ubuntu %s main\n' jammy jammy-updates jammy-security > /etc/apt/sources.list \
+    && printf 'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports %s main\n' jammy jammy-updates jammy-security >> /etc/apt/sources.list \
+    && apt-get update && cd /tmp && apt-get download libc6:amd64 libc6:arm64 \
+    && mkdir -p /glibc \
+    && dpkg-deb -x libc6_2.35-*_amd64.deb /glibc/amd64 \
+    && dpkg-deb -x libc6_2.35-*_arm64.deb /glibc/arm64 \
+    && printf 'https://launchpad.net/ubuntu/+source/glibc/%s\n\n' "$(dpkg-deb -f libc6_*_amd64.deb Version)" > /glibc/NOTICE \
+    && cat /glibc/amd64/usr/share/doc/libc6/copyright >> /glibc/NOTICE
+
 FROM --platform=$BUILDPLATFORM tool-${BUILDARCH} AS appimage
-RUN apt-get update && apt-get install -y --no-install-recommends file desktop-file-utils \
+RUN dpkg --add-architecture amd64 && dpkg --add-architecture arm64 \
+    && apt-get update && apt-get install -y --no-install-recommends file desktop-file-utils patchelf \
+        libxkbcommon-x11-0:amd64 libxkbcommon-x11-0:arm64 \
     && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
     https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 /tools/runtime-x86_64
 ADD --checksum=sha256:00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 \
     https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64 /tools/runtime-arm64
 COPY --from=build /appdirs /appdirs
+COPY --from=glibc /glibc/amd64/lib/x86_64-linux-gnu/ /appdirs/x86_64/usr/lib/glibc/
+COPY --from=glibc /glibc/arm64/lib/aarch64-linux-gnu/ /appdirs/arm64/usr/lib/glibc/
+COPY --from=glibc /glibc/NOTICE /assets/libc6-copyright
 COPY resources/linux /assets
 COPY resources/icon.png /assets/gitgui.png
 ENV APPIMAGE_EXTRACT_AND_RUN=1
+# winit loads XKB at runtime, so it is absent from GitGui's link-time dependencies.
 RUN set -eu; \
     for arch in x86_64 arm64; do \
         appdir="/appdirs/$arch"; \
+        triplet=x86_64-linux-gnu; \
+        if [ "$arch" = arm64 ]; then triplet=aarch64-linux-gnu; fi; \
+        mkdir -p "$appdir/usr/lib"; \
+        for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do \
+            install -m 644 "/usr/lib/$triplet/$lib" "$appdir/usr/lib/$lib"; \
+        done; \
+        for pkg in libxkbcommon0 libxcb-xkb1; do \
+            install -Dm 644 "/usr/share/doc/$pkg/copyright" "$appdir/usr/share/doc/$pkg/copyright"; \
+        done; \
+        install -Dm 644 /assets/libc6-copyright "$appdir/usr/share/doc/libc6/copyright"; \
+        for license in LGPL-2.1 GPL-2 GFDL-1.3; do \
+            install -Dm 644 "/usr/share/common-licenses/$license" "$appdir/usr/share/common-licenses/$license"; \
+        done; \
+        patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/GitGui"; \
+        patchelf --set-rpath '$ORIGIN' "$appdir/usr/lib/libxkbcommon-x11.so.0"; \
         install -m 755 /assets/AppRun "$appdir/AppRun"; \
         install -m 644 /assets/gitgui.desktop /assets/gitgui.png "$appdir/"; \
         mkdir -p "/out/linux-$arch"; \
@@ -60,6 +92,24 @@ RUN set -eu; \
     grep -q -- --appimage-extract-and-run "$HOME/.local/share/applications/gitgui.desktop"; \
     "$HOME/.local/bin/gitgui.AppImage" --help
 
+FROM --platform=$BUILDPLATFORM ubuntu:20.04 AS x11-desktop
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb xauth libx11-xcb1 libxcursor1 libxi6 libgl1 libglx-mesa0 libgl1-mesa-dri \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM x11-desktop AS appimage-test
+COPY --from=appimage /out/ /out/
+ENV APPIMAGE_EXTRACT_AND_RUN=1 LIBGL_ALWAYS_SOFTWARE=1
+RUN --network=none set -eu; \
+    arch=$(uname -m); \
+    if [ "$arch" = aarch64 ]; then arch=arm64; fi; \
+    test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.31"; \
+    test -z "$(ldconfig -p | grep -F libxkbcommon-x11.so)"; \
+    LD_DEBUG=libs "/out/linux-$arch/gitgui-$arch.AppImage" --help 2>/tmp/gitgui-loader.log; \
+    grep -Eq 'calling init: .*/usr/lib/glibc/libc\.so\.6$' /tmp/gitgui-loader.log; \
+    timeout 90s xvfb-run -a "/out/linux-$arch/gitgui-$arch.AppImage" --screenshot /tmp/gitgui.png; \
+    test -s /tmp/gitgui.png
+
 FROM scratch
 COPY --from=build /out/ /
-COPY --from=appimage /out/ /
+COPY --from=appimage-test /out/ /
