@@ -368,6 +368,19 @@ pub fn glyph(p: &Painter, center: Pos2, name: &str, size: f32, ink: C) {
             ],
             stroke,
         ));
+    } else if name == "table" {
+        let rect = Rect::from_center_size(center, vec2(size, size * 0.8));
+        let stroke = Stroke::new(size / 11., ink);
+        p.rect_stroke(rect, 1.5, stroke, StrokeKind::Inside);
+        let header = rect.top() + rect.height() / 3.;
+        p.hline(rect.x_range(), header, stroke);
+        for column in [1., 2.] {
+            p.vline(
+                rect.left() + size * column / 3.,
+                header..=rect.bottom(),
+                stroke,
+            );
+        }
     } else if matches!(name, "expand-all" | "collapse-all") {
         let (top, bottom) = if name == "expand-all" {
             ("chevron-up", "chev")

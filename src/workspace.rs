@@ -62,7 +62,10 @@ pub struct Prefs {
     pub right: bool,
     pub skip_restore_prompt: bool,
     pub skip_force_push_prompt: bool,
-    pub date: bool,
+    pub show_refs: bool,
+    pub show_graph: bool,
+    pub show_message: bool,
+    pub show_date: bool,
     pub sha: bool,
     pub zoom: f32,
     pub window_size: Option<[f32; 2]>,
@@ -81,6 +84,7 @@ pub struct GraphRefs {
     pub hidden: HashSet<String>,
     pub pinned: Option<String>,
     pub width: Option<f32>,
+    pub ref_width: Option<f32>,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -92,9 +96,12 @@ impl Default for Prefs {
             operation_drafts: HashMap::new(),
             left: true,
             right: true,
-            date: false,
             skip_restore_prompt: false,
             skip_force_push_prompt: false,
+            show_refs: true,
+            show_graph: true,
+            show_message: true,
+            show_date: true,
             sha: false,
             zoom: 1.,
             window_size: None,
@@ -803,7 +810,11 @@ impl Workspace {
     pub fn restore_ref_layout(&mut self) {
         if let Some(view) = self.prefs.graph_refs.get(&self.repo.root) {
             self.repo.arrange_refs(&view.hidden, view.pinned.as_deref());
-            if view.hidden.is_empty() && view.pinned.is_none() && view.width.is_none() {
+            if view.hidden.is_empty()
+                && view.pinned.is_none()
+                && view.width.is_none()
+                && view.ref_width.is_none()
+            {
                 self.prefs.graph_refs.remove(&self.repo.root);
             }
         } else if self.repo.graph.len() != self.repo.commits.len() {

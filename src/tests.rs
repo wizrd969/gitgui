@@ -3517,6 +3517,176 @@ fn branch_elbows_meet_the_merge_and_shared_parent_in_the_branch_color() {
     }
 }
 
+fn history_column(output: &egui::FullOutput, label: &str) -> egui::Rect {
+    output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(s.clip_rect),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn history_columns_can_be_hidden_and_restored_from_an_empty_table() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "--date=2025-11-07T10:00:00Z",
+            "-m",
+            "Column test",
+        ],
+    )
+    .unwrap();
+    fs::write(root.join("pending"), "change").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let initial = frame(&mut app, &ctx, vec![]);
+    let refs = history_column(&initial, "BRANCH / TAG");
+    let inspector = egui::containers::panel::PanelState::load(&ctx, "inspector".into())
+        .unwrap()
+        .rect;
+    let table = egui::Rect::from_min_max(refs.left_top(), inspector.left_bottom());
+    let button = egui::pos2(table.right() - 9., refs.center().y);
+    let id = app.repo.head.clone();
+    let columns = [
+        ("Branch / Tag", "BRANCH / TAG", "main"),
+        ("Graph", "GRAPH", ""),
+        ("Commit Message", "COMMIT MESSAGE", "Column test"),
+        ("Date", "DATE", "07-11-2025"),
+        ("Hash", "HASH", git::short(&id)),
+    ];
+    let check = |out: &egui::FullOutput, visible: &[bool; 5]| {
+        for ((_, header, value), &shown) in columns.iter().zip(visible) {
+            assert_eq!(find_label(out, table, header).is_some(), shown, "{header}");
+            let has_cell = if *header == "GRAPH" {
+                out.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Circle(c)
+                    if c.radius == 10.8 && table.contains(c.center))
+                })
+            } else {
+                find_label(out, table, value).is_some()
+            };
+            assert_eq!(has_cell, shown, "{header} cell");
+        }
+        assert_eq!(
+            find_label(out, table, "// Uncommited changes").is_some(),
+            visible[2]
+        );
+    };
+    let mut visible = [true, true, true, true, false];
+    check(&initial, &visible);
+    pointer_click(&mut app, &ctx, button, egui::PointerButton::Primary);
+    for i in [4, 0, 1, 2, 3, 4] {
+        click_label(&mut app, &ctx, columns[i].0);
+        visible[i] = !visible[i];
+        let out = frame(&mut app, &ctx, vec![]);
+        check(&out, &visible);
+        if i == 2 {
+            assert_eq!(history_column(&out, "DATE").left(), table.left());
+            assert_eq!(
+                history_column(&out, "HASH").left(),
+                history_column(&out, "DATE").right()
+            );
+        }
+    }
+
+    let prefs = serde_json::from_slice(&serde_json::to_vec(&app.prefs).unwrap()).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_prefs(&ctx, None, Some(root.join("restored.png")), prefs);
+    let empty = frame(&mut app, &ctx, vec![]);
+    check(&empty, &visible);
+    label_position(
+        &empty,
+        table,
+        "Choose a column above to show commit history.",
+    );
+    pointer_click(&mut app, &ctx, button, egui::PointerButton::Primary);
+    for (i, (name, _, _)) in columns.iter().enumerate() {
+        click_label(&mut app, &ctx, name);
+        visible[i] = true;
+        check(&frame(&mut app, &ctx, vec![]), &visible);
+    }
+}
+
+#[test]
+fn branch_tag_column_resizes_from_header_and_rows_and_restores_per_repository() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "one", "Base revision");
+    change(root, "notes", "two", "Latest revision");
+    let branch = "release/quarterly-maintenance";
+    git(root, &["branch", "-m", branch]).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let before = frame(&mut app, &ctx, vec![]);
+    let original = history_column(&before, "BRANCH / TAG");
+    let graph = history_column(&before, "GRAPH");
+    let subject = label_position(&before, egui::Rect::EVERYTHING, "Base revision");
+    let edge = original.right_center() - egui::vec2(4., 0.);
+    let shift = egui::vec2(100., 0.);
+    let hover = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(edge)]);
+    assert_eq!(
+        hover.platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal
+    );
+    drag(&mut app, &ctx, edge, edge + shift);
+    let wide = frame(&mut app, &ctx, vec![]);
+    let refs = history_column(&wide, "BRANCH / TAG");
+    assert_eq!(refs, original.with_max_x(original.right() + shift.x));
+    assert_eq!(history_column(&wide, "GRAPH"), graph.translate(shift));
+    assert_eq!(
+        label_position(&wide, egui::Rect::EVERYTHING, "Base revision"),
+        subject + shift
+    );
+    assert!(wide
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text() == branch && !t.galley.elided && refs.x_range().contains(t.pos.x))));
+
+    let prefs = serde_json::from_slice(&serde_json::to_vec(&app.prefs).unwrap()).unwrap();
+    let mut app = Workspace::with_prefs(&ctx, None, Some(root.join("restored.png")), prefs);
+    assert_eq!(
+        history_column(&frame(&mut app, &ctx, vec![]), "BRANCH / TAG"),
+        refs
+    );
+    let row_edge = egui::pos2(refs.right() + 2., subject.y);
+    drag(
+        &mut app,
+        &ctx,
+        row_edge,
+        egui::pos2(refs.left(), row_edge.y),
+    );
+    let narrow = frame(&mut app, &ctx, vec![]);
+    let narrow_edge = history_column(&narrow, "GRAPH").left();
+    assert_eq!(narrow_edge - refs.left(), 32.);
+    assert!(find_label(&narrow, egui::Rect::EVERYTHING, "BRANCH / TAG").is_none());
+    assert_eq!(app.selected, app.repo.head);
+    let edge = egui::pos2(narrow_edge - 2., refs.center().y);
+    drag(&mut app, &ctx, edge, edge + egui::vec2(500., 0.));
+    assert_eq!(
+        history_column(&frame(&mut app, &ctx, vec![]), "BRANCH / TAG").width(),
+        300.
+    );
+
+    let other = temp();
+    init(other.path());
+    change(other.path(), "other", "other", "Other revision");
+    app.open(other.path(), workspace::OpenIn::NewTab);
+    assert_eq!(
+        history_column(&frame(&mut app, &ctx, vec![]), "BRANCH / TAG"),
+        original
+    );
+}
+
 #[test]
 fn graph_header_drag_resizes_the_column_and_its_rows() {
     let tmp = temp();
@@ -3526,16 +3696,7 @@ fn graph_header_drag_resizes_the_column_and_its_rows() {
     change(root, "notes", "two", "Latest revision");
     let ctx = egui::Context::default();
     let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
-    let graph = |output: &egui::FullOutput| {
-        output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "GRAPH" => Some(s.clip_rect),
-                _ => None,
-            })
-            .unwrap()
-    };
+    let graph = |output: &egui::FullOutput| history_column(output, "GRAPH");
     let before = frame(&mut app, &ctx, vec![]);
     let original = graph(&before);
     assert_eq!(original.width(), 84.);
@@ -3801,89 +3962,66 @@ fn hovering_actions_and_rows_uses_the_pointing_hand() {
 }
 
 #[test]
-fn timeline_marks_only_the_first_visible_commit_past_each_cutoff() {
+fn graph_shows_author_dates_by_default_and_with_older_settings() {
     let tmp = temp();
     let root = tmp.path();
     init(root);
-    let timeline = crate::timeline::cutoffs(std::time::SystemTime::now());
-    let cutoff = |name| timeline.iter().find(|(_, label)| label == name).unwrap().0;
-    let ten = cutoff("10 months ago");
-    let eleven = cutoff("11 months ago");
-    let year = cutoff("a year ago");
-    for (subject, timestamp) in [
-        ("Keep year", year - 1),
-        ("Back in the same period", eleven - 2),
-        ("Newer parent", ten + 86400),
-        ("Keep eleven", eleven - 1),
-        ("Keep ten", ten - 2),
-        ("First ten", ten - 1),
-        ("Keep head", ten),
+    crate::git::finish(
+        crate::git::command(root)
+            .args(["commit", "--allow-empty", "-m", "Earlier revision"])
+            .env("GIT_AUTHOR_DATE", "2024-03-05T00:15:00+0530")
+            .env("GIT_COMMITTER_DATE", "2024-03-07T08:00:00Z")
+            .output()
+            .unwrap(),
+    )
+    .unwrap();
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "--date=2025-11-07T23:30:00-0700",
+            "-m",
+            "Later revision",
+        ],
+    )
+    .unwrap();
+
+    for (settings, search) in [
+        ("{}", None),
+        (r#"{"date":false,"sha":true}"#, Some("revision")),
     ] {
-        crate::git::finish(
-            crate::git::command(root)
-                .args(["commit", "--allow-empty", "-m", subject])
-                .env("GIT_AUTHOR_DATE", "2024-03-05T00:15:00+0530")
-                .env("GIT_COMMITTER_DATE", format!("{timestamp} +0000"))
-                .output()
-                .unwrap(),
-        )
-        .unwrap();
-    }
-    let ctx = egui::Context::default();
-    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
-    app.repo.timeline = timeline;
-    app.prefs.sha = true;
-    let draw = |app: &mut Workspace| frame(app, &ctx, vec![]);
-    let output = draw(&mut app);
-    let area = egui::Rect::EVERYTHING;
-    let check_markers = |output: &egui::FullOutput, first_ten: &str, column: &str| {
-        let column_left = label_rect(output, area, column).unwrap().left();
-        let mut labels: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().ends_with(" ago") => Some(t.galley.text()),
-                _ => None,
-            })
-            .collect();
-        labels.sort_unstable();
-        assert_eq!(labels, ["10 months ago", "11 months ago", "a year ago"]);
-        for (label, subject) in [
-            ("10 months ago", first_ten),
-            ("11 months ago", "Keep eleven"),
-            ("a year ago", "Keep year"),
+        let ctx = egui::Context::default();
+        let prefs = serde_json::from_str(settings).unwrap();
+        let mut app =
+            Workspace::with_prefs(&ctx, Some(root.into()), Some(root.join("frame.png")), prefs);
+        app.search = search.map(str::to_owned);
+        let output = frame(&mut app, &ctx, vec![]);
+        let graph = egui::Rect::from_min_max(
+            egui::containers::panel::PanelState::load(&ctx, "references".into())
+                .unwrap()
+                .rect
+                .right_top(),
+            egui::containers::panel::PanelState::load(&ctx, "inspector".into())
+                .unwrap()
+                .rect
+                .left_bottom(),
+        );
+        let heading = label_rect(&output, graph, "DATE").unwrap();
+        let right = label_rect(&output, graph, "HASH").map_or(graph.right(), |r| r.left());
+        for (subject, date) in [
+            ("Earlier revision", "05-03-2024"),
+            ("Later revision", "07-11-2025"),
         ] {
-            let age = label_position(output, area, label);
-            let message = label_position(output, area, subject);
-            assert!(age.x > message.x && (message.y - age.y - 14.).abs() < 2.);
-            let badge = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(b) if b.rect.height() == 16. && b.rect.contains(age) => {
-                        Some(b.rect)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            assert!(badge.right() < column_left, "{label} overlaps {column}");
-            assert!(
-                output.shapes.iter().any(|s| matches!(&s.shape,
-                    egui::Shape::LineSegment { points, .. } if
-                        (points[0].y - badge.center().y).abs() <= 1. && points[0].y == points[1].y
-                        && points[0].x < message.x && points[1].x > age.x
-                )),
-                "no divider through {badge:?} at {subject} {message:?}"
-            );
+            let cell = label_rect(&output, graph, date).unwrap();
+            let message = label_position(&output, graph, subject);
+            assert!((cell.center().y - message.y).abs() < 2.);
+            assert!((cell.left() - heading.left()).abs() < 3. && cell.right() < right);
         }
-    };
-    check_markers(&output, "First ten", "HASH");
-    app.prefs.date = true;
-    let dated = draw(&mut app);
-    label_position(&dated, area, "05-03-2024");
-    assert!(find_label(&dated, area, "10 months ago").is_none());
-    app.search = Some("Keep".into());
-    check_markers(&draw(&mut app), "Keep ten", "DATE");
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text().ends_with(" ago") || t.galley.text() == "yesterday"
+        )));
+    }
 }
 
 #[test]
@@ -3926,6 +4064,7 @@ fn commit_search_fits_the_graph_and_finds_the_full_branch_path() {
                 .rect
                 .left_bottom(),
         );
+        label_position(&empty, graph, "DATE");
         assert!(graph.contains_rect(field) && field.contains_rect(close));
         assert!((field.right() - close.right() - 3.).abs() < 1.);
         let hint = if width == 740. {
@@ -4257,16 +4396,11 @@ fn branch_tracking_counts_follow_fetch_pull_and_push_in_both_panels() {
         },
     );
     let text_rect = |text: &str| label_rect(&narrow, egui::Rect::EVERYTHING, text).unwrap();
-    assert!(text_rect("99+ ↓  99+ ↑").right() < text_rect("+1").left());
-    let divider = narrow
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "BRANCH / TAG" => Some(s.clip_rect.right()),
-            _ => None,
-        })
-        .unwrap();
-    assert!(text_rect("+1").right() < divider);
+    let counts = text_rect("99+ ↓  99+ ↑");
+    let extra_refs = text_rect("+1");
+    let column = history_column(&narrow, "BRANCH / TAG");
+    assert!(column.left() <= counts.left() && counts.right() < extra_refs.left());
+    assert!(extra_refs.right() < column.right());
 
     action(&local, Action::Pull, &["origin", "main"]).unwrap();
     check(&mut app, &["2 ↑"], &["2 ↑"]);
@@ -4714,20 +4848,23 @@ fn commit_context_and_graph_menus_use_the_branch_menu_style() {
     );
     pointer_click(&mut app, &ctx, first_row, egui::PointerButton::Secondary);
 
-    let check_menu = |output: &egui::FullOutput, first, second, fill| {
-        let first = label_position(output, egui::Rect::EVERYTHING, first);
-        let second = label_position(output, egui::Rect::EVERYTHING, second);
-        assert!((second.y - first.y - 24.).abs() <= 1.);
+    let check_menu = |output: &egui::FullOutput, labels: &[&str], fill| {
+        let items: Vec<_> = labels
+            .iter()
+            .map(|s| label_position(output, ctx.screen_rect(), s))
+            .collect();
+        assert!(items
+            .windows(2)
+            .all(|pair| (pair[1].y - pair[0].y - 24.).abs() <= 1.));
         assert!(output.shapes.iter().any(|s| matches!(&s.shape,
             egui::Shape::Vec(parts) if parts.iter().any(|s| matches!(s, egui::Shape::Rect(r)
-            if r.rect.contains(first) && r.rect.contains(second) && r.corner_radius.nw == 12
+            if items.iter().all(|pos| r.rect.contains(*pos)) && r.corner_radius.nw == 12
             && r.fill == fill && r.stroke.color == egui::Color32::from_rgb(82, 85, 93))))));
         assert_eq!(ctx.style(), original_style);
     };
     check_menu(
         &frame(&mut app, &ctx, vec![]),
-        "Create tag here",
-        "Create annotated tag here",
+        &["Create tag here", "Create annotated tag here"],
         egui::Color32::from_rgb(53, 55, 61),
     );
     click_label(&mut app, &ctx, "Create tag here");
@@ -4751,16 +4888,17 @@ fn commit_context_and_graph_menus_use_the_branch_menu_style() {
     assert!(find_label(&output, inspector, "Actions ▾").is_none());
 
     let heading = label_position(&output, ctx.screen_rect(), "COMMIT MESSAGE");
-    let gear = egui::pos2(inspector.left() - 9., heading.y);
+    let columns = egui::pos2(inspector.left() - 9., heading.y);
     assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
-        egui::Shape::Rect(r) if r.rect.contains(gear) && r.rect.width() < 40. && r.fill != egui::Color32::TRANSPARENT
+        egui::Shape::Rect(r) if r.rect.contains(columns) && r.rect.width() < 40. && r.fill != egui::Color32::TRANSPARENT
     )), "the column settings icon should share the header background");
-    pointer_click(&mut app, &ctx, gear, egui::PointerButton::Primary);
-    let date_before = app.prefs.date;
-    click_label(&mut app, &ctx, "Date");
-    assert_ne!(app.prefs.date, date_before);
+    pointer_click(&mut app, &ctx, columns, egui::PointerButton::Primary);
     let menu = frame(&mut app, &ctx, vec![]);
-    check_menu(&menu, "Date", "Hash", paint::PANEL);
+    check_menu(
+        &menu,
+        &["Branch / Tag", "Graph", "Commit Message", "Date", "Hash"],
+        paint::PANEL,
+    );
     for removed in ["Compare revisions", "Browse file tree"] {
         assert!(find_label(&menu, ctx.screen_rect(), removed).is_none());
     }
@@ -4775,9 +4913,9 @@ fn commit_context_and_graph_menus_use_the_branch_menu_style() {
         preview.select_graph_commit(1, egui::Modifiers::SHIFT);
         screenshot::render_with_events(&path, &ctx, &mut preview, Default::default(), |frame| {
             match frame {
-                5 => vec![egui::Event::PointerMoved(gear)],
+                5 => vec![egui::Event::PointerMoved(columns)],
                 6 | 7 => vec![egui::Event::PointerButton {
-                    pos: gear,
+                    pos: columns,
                     button: egui::PointerButton::Primary,
                     pressed: frame == 6,
                     modifiers: Default::default(),
@@ -6921,15 +7059,20 @@ fn toolbar_branch_edits_the_graph_row_and_switches_on_enter() {
     }
 
     assert!(app.selected.is_empty());
+    app.prefs.show_refs = false;
     click_label(&mut app, &ctx, "Branch");
     assert_eq!(
         app.selected, app.repo.head,
         "working tree branches from HEAD"
     );
     assert!(app.dialog.is_none());
+    let editing = frame(&mut app, &ctx, vec![]);
+    label_position(&editing, ctx.screen_rect(), "enter branch name");
+    assert!(find_label(&editing, ctx.screen_rect(), "BRANCH / TAG").is_none());
     frame(&mut app, &ctx, vec![egui::Event::Text("cancel-me".into())]);
     press(&mut app, &ctx, egui::Key::Escape);
     assert!(app.branch_edit.is_none());
+    app.prefs.show_refs = true;
     assert!(git(&root, &["show-ref", "--verify", "refs/heads/cancel-me"]).is_err());
 
     app.select(&base);

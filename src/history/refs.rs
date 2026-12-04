@@ -55,7 +55,7 @@ impl<'a> RefIcons<'a> {
         ink: Color32,
         badge_fill: Color32,
     ) -> bool {
-        let p = ui.painter_at(tag);
+        let p = ui.painter_at(tag.intersect(row.rect));
         let symbol = match self.reference.kind {
             RefType::Tag => "tag",
             RefType::Remote => "remote",
@@ -135,7 +135,7 @@ impl Workspace {
         ui: &mut Ui,
         row: &Response,
         index: usize,
-        node: Pos2,
+        node: Option<Pos2>,
         column: f32,
         color: Color32,
     ) {
@@ -193,18 +193,20 @@ impl Workspace {
             icons.counts = None;
         }
         let trailing = icons.width();
-        let name = egui::WidgetText::from(reference.label.as_str()).into_galley(
+        let compact = column <= super::REF_ICON_THRESHOLD;
+        let name = egui::WidgetText::from(if compact { "" } else { &reference.label }).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
             (column - 9. - leading - trailing - count_space).max(1.),
             font(12.),
         );
+        let name_hidden = compact || name.elided;
         let width = name.size().x + leading + trailing;
-        let tag = Rect::from_min_size(
-            pos2(row.rect.left() + 9., node.y - HEIGHT / 2.),
-            vec2(width, HEIGHT),
-        );
-        if !inherited {
+        // Keep the trailing counts inside the branch column when even the truncated name cannot fit.
+        let left = row.rect.left() + (column - width - count_space).min(9.);
+        let y = row.rect.center().y;
+        let tag = Rect::from_min_size(pos2(left, y - HEIGHT / 2.), vec2(width, HEIGHT));
+        if let Some(node) = node.filter(|_| !inherited) {
             p.line_segment(
                 [tag.right_center(), node],
                 Stroke::new(1.0_f32, if highlighted || current { color } else { fill }),
@@ -228,7 +230,7 @@ impl Workspace {
             ),
         );
         p.galley_with_override_text_color(
-            pos2(tag.left() + leading, node.y - name.size().y / 2.),
+            pos2(tag.left() + leading, y - name.size().y / 2.),
             name,
             ink,
         );
@@ -242,7 +244,8 @@ impl Workspace {
             tag.union(extra)
         } else {
             tag
-        };
+        }
+        .intersect(row.rect);
         if inherited {
             return;
         }
@@ -254,11 +257,13 @@ impl Workspace {
         {
             self.open_ref_menu(row, at, &reference);
         }
-        if items.len() < 2
-            || over_remote
-            || self.ref_menu.is_some()
-            || !ui.is_enabled()
-            || !ui.is_rect_visible(bounds)
+        if items.len() == 1 {
+            if name_hidden && over_tag && !over_remote {
+                row.clone().on_hover_text_at_pointer(&reference.label);
+            }
+            return;
+        }
+        if over_remote || self.ref_menu.is_some() || !ui.is_enabled() || !ui.is_rect_visible(bounds)
         {
             return;
         }
@@ -268,7 +273,7 @@ impl Workspace {
             .pointer_hover_pos()
             .and_then(|pos| ui.ctx().layer_id_at(pos))
             == Some(layer);
-        if over_tag || over_stack {
+        if row.hovered() && over_tag || over_stack {
             self.expanded_ref_badges(ui, stack, bounds, &mut items, color);
         }
     }
