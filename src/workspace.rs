@@ -244,6 +244,8 @@ pub struct Workspace {
     pub avatars: crate::avatar::Avatars,
     pub prefs: Prefs,
     pub reveal_active_tab: bool,
+    #[cfg(target_os = "macos")]
+    pub native_tab_strip: Option<objc2::rc::Retained<crate::window::tab_strip::TabStrip>>,
     pub closed_tabs: Vec<PathBuf>,
     pub draft: Draft,
     pub selected: String,
@@ -355,6 +357,8 @@ impl Workspace {
             avatars: crate::avatar::Avatars::new(store.join("avatars")),
             prefs,
             reveal_active_tab: true,
+            #[cfg(target_os = "macos")]
+            native_tab_strip: None,
             closed_tabs: vec![],
             draft: Draft::default(),
             selected: String::new(),

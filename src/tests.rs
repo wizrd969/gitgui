@@ -2948,6 +2948,21 @@ fn loaders_animate_at_the_action_and_clear_on_success_or_failure() {
             caption_at + egui::vec2(0., 20.)
         } else {
             assert!((caption_at.x - ctx.screen_rect().center().x).abs() < 2.);
+            let backdrop = start
+                .shapes
+                .iter()
+                .position(|s| {
+                    matches!(&s.shape,
+                        egui::Shape::Rect(r) if r.rect == ctx.screen_rect()
+                            && r.fill == egui::Color32::from_black_alpha(128)
+                    )
+                })
+                .expect("full-window progress backdrop");
+            for label in ["Path", "Tree"] {
+                assert!(start.shapes[..backdrop].iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Text(t) if t.galley.text() == label && t.fallback_color != egui::Color32::WHITE
+                )), "{label} should be dimmed with the rest of the panel");
+            }
             caption_at - egui::vec2(0., 66.)
         };
         let angle = |output: &egui::FullOutput| {
@@ -5919,6 +5934,12 @@ fn branch_comparison_opens_in_the_current_tab_and_keeps_the_file_tree_beside_the
     label_position(&view, right, "    true");
     assert!(find_label(&view, tree, "target-only.txt").is_none());
     assert!(find_label(&view, right, "Revert Hunk").is_none());
+    ctx.style_mut(|style| style.interaction.tooltip_delay = 0.);
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(next)]);
+    let hover = frame(&mut app, &ctx, vec![]);
+    let tip = label_rect(&hover, right, "src/summary.rs").expect("path beside the file row");
+    assert!(tip.left() >= tree.right() && tip.height() < 25.);
+    assert!((tip.center().y - next.y).abs() < 3.);
 
     if let Some(output) = std::env::var_os("GITGUI_COMPARISON_SCREENSHOT") {
         let path = PathBuf::from(output);
@@ -6977,6 +6998,15 @@ fn git_user_button_edits_repository_and_global_authors() {
     );
 }
 
+fn tab_drop_slot(output: &egui::FullOutput, strip: egui::Rect) -> Option<egui::Rect> {
+    output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.stroke.color == paint::ACCENT && strip.intersects(r.rect) => {
+            Some(r.rect)
+        }
+        _ => None,
+    })
+}
+
 #[test]
 fn overflowing_tabs_scroll_without_moving_or_covering_the_profile() {
     let tmp = temp();
@@ -7040,6 +7070,37 @@ fn overflowing_tabs_scroll_without_moving_or_covering_the_profile() {
             }
         }
     }
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    let plus = initial
+        .shapes
+        .iter()
+        .filter_map(|s| lucide_shape(&s.shape, "plus"))
+        .map(glyph_center)
+        .find(|at| top.contains(*at))
+        .unwrap();
+    let edge = egui::pos2(plus.x - 15., start.y);
+    let visible_tabs = egui::Rect::from_min_max(tabs.min, egui::pos2(edge.x, tabs.bottom()));
+    draw(
+        &mut app,
+        vec![egui::Event::PointerMoved(start), press(start, true)],
+    );
+    draw(&mut app, vec![egui::Event::PointerMoved(edge)]);
+    for _ in 0..240 {
+        if find_label(&draw(&mut app, vec![]), visible_tabs, "last-repository").is_some() {
+            break;
+        }
+    }
+    let preview = draw(&mut app, vec![]);
+    let end = label_position(&preview, visible_tabs, "last-repository");
+    let slot = tab_drop_slot(&preview, top).unwrap();
+    assert!(end.x < slot.left() && slot.contains(edge));
+    draw(&mut app, vec![press(edge, false)]);
+    assert_eq!(app.prefs.tabs.last(), Some(&app.repo.root));
     app.open(&last, workspace::OpenIn::CurrentTab);
     for _ in 0..40 {
         draw(&mut app, vec![]);
@@ -7060,6 +7121,117 @@ fn overflowing_tabs_scroll_without_moving_or_covering_the_profile() {
     }
     let title = label_position(&draw(&mut app, vec![]), screen, "Commit signature");
     assert!(title.y > top.bottom());
+}
+
+#[test]
+fn dragging_repository_tabs_preserves_the_active_repository_and_saves_the_order() {
+    let tmp = temp();
+    let names = ["release-notes", "two", "three"];
+    let [one, two, three] = names.map(|name| tmp.path().join(name));
+    for repo in [&one, &two, &three] {
+        fs::create_dir(repo).unwrap();
+        init(repo);
+    }
+    let preview = tmp.path().join("preview");
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(one.clone()), Some(preview.join("frame.png")));
+    app.open(&two, workspace::OpenIn::NewTab);
+    app.open(&three, workspace::OpenIn::NewTab);
+    let recent = app.prefs.recent.clone();
+    app.draft.title = "Work in progress".into();
+    app.shot = None; // Save to the isolated preview store.
+    let positions = |app: &mut Workspace| {
+        let out = frame(app, &ctx, vec![]);
+        let strip = egui::containers::panel::PanelState::load(&ctx, "tabs".into())
+            .unwrap()
+            .rect;
+        names.map(|name| label_position(&out, strip, name))
+    };
+    let [first, middle, last] = positions(&mut app);
+    let strip = egui::containers::panel::PanelState::load(&ctx, "tabs".into())
+        .unwrap()
+        .rect;
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    let begin = |app: &mut Workspace, from, to| {
+        frame(
+            app,
+            &ctx,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(app, &ctx, vec![egui::Event::PointerMoved(to)])
+    };
+    let held = begin(&mut app, first, last);
+    let slot = tab_drop_slot(&held, strip).unwrap();
+    let shifted = label_position(&held, strip, names[1]);
+    assert!((middle.x - shifted.x - slot.width() - 1.).abs() < 1.);
+    let ghost = label_position(&held, strip, names[0]);
+    assert!((ghost.x - last.x).abs() < 1.);
+    let step = egui::vec2(12., 5.);
+    let to = last + step;
+    let moved = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
+    assert!((label_position(&moved, strip, names[0]) - ghost - step).length() < 1.);
+    assert_eq!(tab_drop_slot(&moved, strip), Some(slot));
+    assert_eq!(app.prefs.tabs, [one.clone(), two.clone(), three.clone()]);
+    let dropped = frame(&mut app, &ctx, vec![button(to, false)]);
+    assert!(tab_drop_slot(&dropped, strip).is_none());
+    assert!(slot.contains(label_position(&dropped, strip, names[0])));
+    assert_eq!(label_position(&dropped, strip, names[1]), shifted);
+    assert_eq!(app.prefs.tabs, [two.clone(), three.clone(), one.clone()]);
+    let [from, to, _] = positions(&mut app);
+    let held = begin(&mut app, from, to);
+    assert!(tab_drop_slot(&held, strip).unwrap().left() < from.x);
+    press(&mut app, &ctx, egui::Key::Escape);
+    let cancelled = frame(&mut app, &ctx, vec![button(to, false)]);
+    assert!(tab_drop_slot(&cancelled, strip).is_none());
+    assert_eq!(label_position(&cancelled, strip, names[0]), from);
+    assert_eq!(app.prefs.tabs, [two.clone(), three.clone(), one.clone()]);
+    assert_eq!(app.repo.root, three);
+    let [_, second, active] = positions(&mut app);
+    let output = frame(&mut app, &ctx, vec![egui::Event::PointerGone]);
+    let close = output
+        .shapes
+        .iter()
+        .filter_map(|s| lucide_shape(&s.shape, "x"))
+        .map(glyph_center)
+        .find(|at| at.y < 34. && at.x > active.x)
+        .expect("active tab close button");
+    drag(&mut app, &ctx, close, second);
+    assert_eq!(app.prefs.tabs, [three.clone(), two.clone(), one.clone()]);
+    let [_, _, active] = positions(&mut app);
+    drag(&mut app, &ctx, active, active + egui::vec2(0., 80.));
+    assert_eq!(app.repo.root, three);
+    assert_eq!(app.prefs.recent, recent);
+    assert_eq!(app.draft.title, "Work in progress");
+    let store = fs::read_dir(preview)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let prefs: workspace::Prefs =
+        serde_json::from_slice(&fs::read(store.join("session.json")).unwrap()).unwrap();
+    let reopened = Workspace::with_prefs(
+        &egui::Context::default(),
+        None,
+        Some(tmp.path().join("reopened.png")),
+        prefs,
+    );
+    assert_eq!(
+        reopened.prefs.tabs,
+        [three.clone(), two.clone(), one.clone()]
+    );
+    assert_eq!(reopened.repo.root, three);
+    assert_eq!(reopened.draft.title, "Work in progress");
+    let [first, second, _] = positions(&mut app);
+    click(&mut app, &ctx, first.x, first.y);
+    assert_eq!(app.repo.root, one);
+    pointer_click(&mut app, &ctx, second, egui::PointerButton::Middle);
+    assert_eq!(app.prefs.tabs, [three, one]);
 }
 
 #[test]

@@ -5,6 +5,10 @@ edition = "2021"
 description = "A desktop workspace for Git repositories"
 license = "AGPL-3.0-only"
 
+[[test]]
+name = "macos_tab_strip"
+harness = false # AppKit views must be created on the main thread.
+
 [dependencies]
 eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }

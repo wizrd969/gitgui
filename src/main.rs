@@ -180,6 +180,10 @@ fn main() {
         opts,
         Box::new(move |cc| {
             let mut app = Workspace::with_prefs(&cc.egui_ctx, repo, shot, prefs);
+            #[cfg(target_os = "macos")]
+            {
+                app.native_tab_strip = window::tab_strip::TabStrip::attach(cc);
+            }
             if app.shot.is_none() {
                 app.initial_work_area_pixels = Some(
                     window::work_area_pixels(cc)

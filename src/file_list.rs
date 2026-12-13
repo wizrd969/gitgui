@@ -125,6 +125,10 @@ impl FileList {
             vec2(ui.available_width(), 32.),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
+                if !ui.is_enabled() {
+                    // Dim the whole selector, including the white lettering of disabled buttons.
+                    ui.multiply_opacity(0.5);
+                }
                 ui.set_min_height(32.);
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().button_padding = vec2(4., 2.);
@@ -447,18 +451,27 @@ fn row_tooltip(response: Response, contents: impl FnOnce(&mut Ui)) -> Response {
         ctx.request_repaint_after_secs(delay - idle);
         return response;
     }
-    let anchor = response.rect.left_center() - vec2(8., 0.);
+    let screen = ctx.screen_rect();
+    let (anchor, pivot, arrow) = if response.rect.center().x >= screen.center().x {
+        (
+            response.rect.left_center() - vec2(8., 0.),
+            Align2::RIGHT_CENTER,
+            1.,
+        )
+    } else {
+        (
+            response.rect.right_center() + vec2(8., 0.),
+            Align2::LEFT_CENTER,
+            -1.,
+        )
+    };
     egui::Area::new(response.id.with("path-tooltip"))
         .order(egui::Order::Tooltip)
         .interactable(false)
         .fixed_pos(anchor)
-        .pivot(Align2::RIGHT_CENTER)
+        .pivot(pivot)
         .show(ctx, |ui| {
-            ui.set_max_width(
-                ui.spacing()
-                    .tooltip_width
-                    .min((anchor.x - ctx.screen_rect().left()).max(1.)),
-            );
+            ui.set_max_width(ui.spacing().tooltip_width.min(screen.width()));
             ui.style_mut().interaction.selectable_labels = false;
             let fill = Color32::from_gray(5);
             let bubble = egui::Frame::NONE
@@ -466,12 +479,12 @@ fn row_tooltip(response: Response, contents: impl FnOnce(&mut Ui)) -> Response {
                 .corner_radius(3)
                 .inner_margin(egui::Margin::symmetric(6, 4))
                 .show(ui, contents);
-            let point = bubble.response.rect.right_center();
+            let point = pivot.pos_in_rect(&bubble.response.rect);
             ui.painter().add(egui::Shape::convex_polygon(
                 vec![
-                    point - vec2(1., 4.),
-                    point + vec2(4., 0.),
-                    point + vec2(-1., 4.),
+                    point + vec2(-1., -4.) * arrow,
+                    point + vec2(4., 0.) * arrow,
+                    point + vec2(-1., 4.) * arrow,
                 ],
                 fill,
                 Stroke::NONE,

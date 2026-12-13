@@ -2,6 +2,9 @@ use crate::{screenshot::WINDOW_SIZE, workspace::Workspace};
 use eframe::egui::{self, pos2, vec2, RawInput, Rect, Vec2, ViewportBuilder, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(target_os = "macos")]
+pub mod tab_strip;
+
 const MIN_SIZE: Vec2 = vec2(740., 470.);
 
 fn valid_size(size: &Vec2) -> bool {

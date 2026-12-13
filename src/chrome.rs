@@ -9,7 +9,137 @@ use crate::{
     workspace::{Dialog, OpenIn, View, Workspace},
 };
 use eframe::egui::{self, panel::Side, pos2, vec2, Align, Align2, Layout, Rect, Sense, Ui};
-use std::ops::RangeInclusive;
+use std::{
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+struct TabDrag {
+    tab_id: egui::Id,
+    grab_offset: egui::Vec2,
+}
+
+struct RepositoryTab {
+    path: PathBuf,
+    active: bool,
+    label: Arc<egui::Galley>,
+    body: egui::Response,
+    close: egui::Response,
+}
+
+impl RepositoryTab {
+    const CORNERS: egui::CornerRadius = egui::CornerRadius {
+        nw: 5,
+        ne: 5,
+        sw: 0,
+        se: 0,
+    };
+
+    fn surface(rect: Rect) -> Rect {
+        Rect::from_min_max(rect.min + vec2(1., 4.), rect.max)
+    }
+
+    fn close_rect(rect: Rect) -> Rect {
+        Rect::from_center_size(rect.right_center() - vec2(12., 0.), vec2(21., 25.))
+    }
+
+    fn allocate(ui: &mut Ui, path: &Path, active: bool) -> Self {
+        let ink = if active { BRIGHT } else { MUTED };
+        let label = ui
+            .painter()
+            .layout_no_wrap(git::name(path), bold_font(14.), ink);
+        let width = (label.size().x + 62.).clamp(98., 185.);
+        let (rect, _) = frame(ui, vec2(width, 34.), Sense::hover());
+        let body = ui
+            .interact(
+                rect,
+                ui.id().with(("repository-tab", path)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(ACTION_CURSOR);
+        let close = ui
+            .interact(
+                Self::close_rect(rect),
+                body.id.with("close"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(ACTION_CURSOR);
+        if body.drag_started_by(egui::PointerButton::Primary)
+            || close.drag_started_by(egui::PointerButton::Primary)
+        {
+            if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    TabDrag {
+                        tab_id: body.id,
+                        grab_offset: origin - rect.min,
+                    },
+                );
+            }
+        }
+        Self {
+            path: path.to_owned(),
+            active,
+            label,
+            body,
+            close,
+        }
+    }
+
+    fn paint(&self, p: &egui::Painter, rect: Rect, lifted: bool) {
+        let tab = Self::surface(rect);
+        if lifted {
+            let shadow = egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 8,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(100),
+            };
+            p.add(shadow.as_shape(tab, 5));
+            p.rect(
+                tab,
+                5.,
+                BUTTON,
+                (1., mix(BUTTON, ACCENT, 0.5)),
+                egui::StrokeKind::Inside,
+            );
+        } else if self.active || self.body.hovered() {
+            p.rect_filled(
+                tab,
+                Self::CORNERS,
+                if self.active { TOOLBAR } else { HOVER },
+            );
+        } else {
+            line(
+                p,
+                tab.right_top() + vec2(0., 5.),
+                tab.right_bottom() - vec2(0., 5.),
+                LINE,
+            );
+        }
+        glyph(
+            p,
+            rect.left_center() + vec2(17., 1.),
+            "branch",
+            14.,
+            if self.active { CYAN } else { DIM },
+        );
+        let clip = Rect::from_min_max(
+            pos2(rect.left() + 31., rect.top()),
+            pos2(rect.right() - 21., rect.bottom()),
+        );
+        let at = clip.left_center() + vec2(0., 1. - self.label.size().y / 2.);
+        p.with_clip_rect(clip).galley(
+            at,
+            self.label.clone(),
+            if self.active { BRIGHT } else { MUTED },
+        );
+        if lifted || self.active || self.body.hovered() || self.close.hovered() {
+            glyph(p, Self::close_rect(rect).center(), "x", 11., DIM);
+        }
+    }
+}
 
 impl Workspace {
     pub fn interface(&mut self, ctx: &egui::Context) {
@@ -277,82 +407,122 @@ impl Workspace {
                 ui.add_space(74. / ui.ctx().zoom_factor());
             }
             // Leave room for the plus and a draggable gap after the tabs.
-            let room = (ui.available_width() - 61.).max(0.);
-            let tabs = self.prefs.tabs.clone();
-            let selected = self.repo.root.clone();
-            let reveal = std::mem::take(&mut self.reveal_active_tab);
+            let strip = ui.available_rect_before_wrap();
+            let room = (strip.width() - 61.).max(0.);
             scroll::horizontal(ui, "tab-overflow")
                 .max_width(room)
                 .min_scrolled_width(0.)
                 .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        for path in tabs {
-                            let active = path == selected;
-                            let ink = if active { BRIGHT } else { MUTED };
-                            let label =
-                                ui.painter()
-                                    .layout_no_wrap(git::name(&path), bold_font(14.), ink);
-                            let width = (label.size().x + 62.).clamp(98., 185.);
-                            let (r, res) = frame(ui, vec2(width, 34.), Sense::click());
-                            if active && reveal {
-                                res.scroll_to_me(None);
-                            }
-                            let p = ui.painter();
-                            let tab = Rect::from_min_max(r.min + vec2(1., 4.), r.max);
-                            if active || res.hovered() {
-                                let corners = egui::CornerRadius {
-                                    nw: 5,
-                                    ne: 5,
-                                    ..Default::default()
-                                };
-                                p.rect_filled(tab, corners, if active { TOOLBAR } else { HOVER });
-                            } else {
-                                line(
-                                    p,
-                                    tab.right_top() + vec2(0., 5.),
-                                    tab.right_bottom() - vec2(0., 5.),
-                                    LINE,
-                                );
-                            }
-                            glyph(
-                                p,
-                                pos2(r.left() + 17., r.center().y + 1.),
-                                "branch",
-                                14.,
-                                if active { CYAN } else { DIM },
-                            );
-                            let clip = Rect::from_min_max(
-                                pos2(r.left() + 31., r.top()),
-                                pos2(r.right() - 21., r.bottom()),
-                            );
-                            let at = clip.left_center() + vec2(0., 1. - label.size().y / 2.);
-                            p.with_clip_rect(clip.intersect(ui.clip_rect()))
-                                .galley(at, label, ink);
-                            let xr = Rect::from_center_size(
-                                pos2(r.right() - 12., r.center().y),
-                                vec2(21., 25.),
-                            );
-                            let close = button_at(ui, xr, res.id.with("close"));
-                            if active || res.hovered() || close.hovered() {
-                                glyph(ui.painter(), xr.center(), "x", 11., DIM);
-                            }
-                            if close.on_hover_text("Close tab").clicked() || res.middle_clicked() {
-                                self.close_tab(&path);
-                            } else if res.on_hover_text(path.display().to_string()).clicked()
-                                && !active
-                            {
-                                self.open(&path, OpenIn::CurrentTab);
-                            }
-                        }
-                    });
+                    ui.horizontal_centered(|ui| self.repository_tab_row(ui));
                 });
             if icon(ui, "plus", "Open a repository tab").clicked() {
                 self.dialog = Some(Dialog::Library { focus_row: Some(0) })
             }
-            ui.available_rect_before_wrap()
+            let gap = ui.available_rect_before_wrap();
+            #[cfg(target_os = "macos")]
+            if let Some(native) = &self.native_tab_strip {
+                native.cover(
+                    Rect::from_min_max(strip.min, gap.left_bottom()),
+                    ui.ctx().zoom_factor(),
+                );
+            }
+            gap
         })
         .inner
     }
+
+    fn repository_tab_row(&mut self, ui: &mut Ui) {
+        let reveal = std::mem::take(&mut self.reveal_active_tab);
+        // Keep hit rectangles in session order while painting the prospective order.
+        let mut tabs: Vec<_> = self
+            .prefs
+            .tabs
+            .iter()
+            .map(|path| {
+                let tab = RepositoryTab::allocate(ui, path, *path == self.repo.root);
+                if tab.active && reveal {
+                    tab.body.scroll_to_me(None);
+                }
+                tab
+            })
+            .collect();
+        let Some(first) = tabs.first() else { return };
+        let mut left = first.body.rect.left();
+        let slot = self.repository_tab_drop(ui, &mut tabs);
+        for (index, tab) in tabs.into_iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(left, tab.body.rect.top()), tab.body.rect.size());
+            left = rect.right();
+            if slot == Some(index) {
+                ui.painter().rect(
+                    RepositoryTab::surface(rect),
+                    RepositoryTab::CORNERS,
+                    mix(TAB_BAR, ACCENT, 0.15),
+                    (1., ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                tab.paint(ui.painter(), rect, false);
+            }
+            if slot.is_some() {
+                continue;
+            }
+            if tab.close.middle_clicked()
+                || tab.close.on_hover_text("Close tab").clicked()
+                || tab.body.middle_clicked()
+            {
+                self.close_tab(&tab.path);
+            } else if tab
+                .body
+                .on_hover_text(tab.path.display().to_string())
+                .clicked()
+                && !tab.active
+            {
+                self.open(&tab.path, OpenIn::CurrentTab);
+            }
+        }
+    }
+
+    fn repository_tab_drop(&mut self, ui: &Ui, tabs: &mut Vec<RepositoryTab>) -> Option<usize> {
+        let drag = egui::DragAndDrop::payload::<TabDrag>(ui.ctx())?;
+        if !ui.is_enabled() || !ui.input(|i| i.focused) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            return None;
+        }
+        let pointer = ui.ctx().pointer_interact_pos()?;
+        let source = tabs.iter().position(|tab| tab.body.id == drag.tab_id)?;
+        let hit = tabs
+            .iter()
+            .position(|tab| tab.body.contains_pointer() || tab.close.contains_pointer());
+        if hit.is_some() {
+            // Moving the pointer to a strip edge reveals tabs beyond the viewport.
+            ui.scroll_to_rect(Rect::from_center_size(pointer, vec2(48., 1.)), None);
+        }
+        let target = hit.unwrap_or(source);
+        let moved = tabs.remove(source);
+        tabs.insert(target, moved);
+        if ui.input(|i| i.pointer.primary_released()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            if source != target {
+                let moved = self.prefs.tabs.remove(source);
+                self.prefs.tabs.insert(target, moved);
+                self.save();
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+        let tab = &tabs[target];
+        let ghost = Rect::from_min_size(
+            pointer - drag.grab_offset + vec2(0., 4.),
+            tab.body.rect.size(),
+        );
+        let layer = egui::LayerId::new(egui::Order::Tooltip, tab.body.id);
+        let mut painter = ui.ctx().layer_painter(layer);
+        painter.set_opacity(0.86);
+        tab.paint(&painter, ghost, true);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        Some(target)
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(0., 0.);
         ui.horizontal(|ui| {
