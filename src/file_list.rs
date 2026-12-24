@@ -383,12 +383,8 @@ fn folder_row(
         let y = r.center().y;
         let icon_x = tree_icon_x(dir, r);
         disclosure(&p, pos2(icon_x - 15., y), closed);
-        let (symbol, color) = if closed {
-            ("folder", MUTED)
-        } else {
-            ("folder-open", ACCENT)
-        };
-        glyph(&p, pos2(icon_x, y), symbol, 16., color);
+        let symbol = if closed { "folder" } else { "folder-open" };
+        glyph(&p, pos2(icon_x, y), symbol, 16., MUTED);
 
         let badges: Vec<_> = counts
             .iter()

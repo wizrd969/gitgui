@@ -113,6 +113,10 @@ pub fn style_panel_edge(style: &mut egui::Style) {
 pub fn line(p: &Painter, a: Pos2, b: Pos2, c: C) {
     p.line_segment([a, b], Stroke::new(1.0_f32, c));
 }
+pub fn selection_line(p: &Painter, rect: Rect) {
+    let inset = rect.shrink2(vec2(4., 2.));
+    p.hline(inset.x_range(), inset.bottom(), (1.5, ACCENT));
+}
 pub fn frame(ui: &mut Ui, size: Vec2, sense: Sense) -> (Rect, Response) {
     let (rect, response) = ui.allocate_exact_size(size, sense);
     if sense.senses_click() && response.hovered() && !response.dragged() {
@@ -243,8 +247,7 @@ impl ButtonRole {
         }
         painter.rect_filled(response.rect, 2., self.color().gamma_multiply(opacity));
         if matches!(self, Toggle(true)) {
-            let inset = response.rect.shrink2(vec2(4., 2.));
-            painter.hline(inset.x_range(), inset.bottom(), (1.5, ACCENT));
+            selection_line(&painter, response.rect);
         }
         if matches!(self, Toggle(_)) && response.has_focus() {
             painter.rect_stroke(response.rect, 2., (1., ACCENT), StrokeKind::Inside);

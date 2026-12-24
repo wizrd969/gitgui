@@ -104,26 +104,19 @@ impl RepositoryTab {
                 (1., mix(BUTTON, ACCENT, 0.5)),
                 egui::StrokeKind::Inside,
             );
-        } else if self.active || self.body.hovered() {
-            p.rect_filled(
-                tab,
-                Self::CORNERS,
-                if self.active { TOOLBAR } else { HOVER },
-            );
-        } else {
-            line(
-                p,
-                tab.right_top() + vec2(0., 5.),
-                tab.right_bottom() - vec2(0., 5.),
-                LINE,
-            );
+        } else if self.active {
+            let fill = p.ctx().style().visuals.selection.bg_fill;
+            p.rect_filled(tab, Self::CORNERS, fill);
+            selection_line(p, tab);
+        } else if self.body.hovered() {
+            p.rect_filled(tab, Self::CORNERS, HOVER);
         }
         glyph(
             p,
             rect.left_center() + vec2(17., 1.),
             "branch",
             14.,
-            if self.active { CYAN } else { DIM },
+            if self.active { ACCENT } else { DIM },
         );
         let clip = Rect::from_min_max(
             pos2(rect.left() + 31., rect.top()),
@@ -146,8 +139,7 @@ impl Workspace {
         let idle = !self.busy();
         let repo_enabled = idle && !self.repo.root.as_os_str().is_empty();
         egui::TopBottomPanel::top("tabs")
-            .frame(slab(TAB_BAR))
-            .show_separator_line(false)
+            .frame(slab(PANEL))
             .exact_height(34.)
             .show(ctx, |ui| {
                 let gap = ui
@@ -171,7 +163,7 @@ impl Workspace {
                 }
             });
         egui::TopBottomPanel::top("toolbar")
-            .frame(slab(TOOLBAR))
+            .frame(slab(PANEL))
             .exact_height(48.)
             .show(ctx, |ui| {
                 ui.add_enabled_ui(repo_enabled, |ui| self.toolbar(ui));
@@ -450,6 +442,7 @@ impl Workspace {
         let Some(first) = tabs.first() else { return };
         let mut left = first.body.rect.left();
         let slot = self.repository_tab_drop(ui, &mut tabs);
+        let active = tabs.iter().position(|tab| tab.active);
         for (index, tab) in tabs.into_iter().enumerate() {
             let rect = Rect::from_min_size(pos2(left, tab.body.rect.top()), tab.body.rect.size());
             left = rect.right();
@@ -463,6 +456,10 @@ impl Workspace {
                 );
             } else {
                 tab.paint(ui.painter(), rect, false);
+                if !tab.active && active != Some(index + 1) && !tab.body.hovered() {
+                    let edge = RepositoryTab::surface(rect).shrink2(vec2(0., 5.));
+                    line(ui.painter(), edge.right_top(), edge.right_bottom(), LINE);
+                }
             }
             if slot.is_some() {
                 continue;

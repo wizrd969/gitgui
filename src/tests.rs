@@ -3488,10 +3488,13 @@ fn commit_files_switch_between_paths_and_collapsible_folders() {
         let name = label_rect(frame, panel, "app").unwrap();
         let beside =
             egui::Rect::from_min_max(name.left_top() - egui::vec2(16., 0.), name.left_bottom());
-        assert!(
-            find_label(frame, beside, &paint::glyph_char(symbol).to_string()).is_some(),
-            "missing {symbol} beside {name:?}"
-        );
+        let icon = frame
+            .shapes
+            .iter()
+            .filter_map(|s| lucide_shape(&s.shape, symbol))
+            .find(|icon| beside.contains(glyph_center(icon)))
+            .unwrap_or_else(|| panic!("missing {symbol} beside {name:?}"));
+        assert_eq!(icon.fallback_color, paint::MUTED);
     }
     assert!(counts_on_row(&partial, "app").is_empty());
     assert_eq!(counts_on_row(&partial, "shared"), [1, 1]);
