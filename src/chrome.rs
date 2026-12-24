@@ -214,7 +214,8 @@ impl Workspace {
         self.show_ref_menu(ctx);
         self.dialogs(ctx);
         self.activity_window(ctx);
-        self.notifications.show(ctx);
+        self.notifications
+            .show(ctx, self.repo.stash_restore.is_some());
         if let Some((Indicator::Overlay(message), elapsed)) = self.progress() {
             loading::overlay(ctx, message, elapsed);
         }

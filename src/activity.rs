@@ -118,12 +118,20 @@ impl Workspace {
         entry: LogEntry,
     ) {
         let operation = operation.into();
+        let stash_conflict = self.repo.stash_restore.is_some()
+            && matches!(
+                operation,
+                notification::Operation::Git(Action::ApplyStash | Action::Pop, _)
+            )
+            && entry.error_summary.is_some();
         if entry.error_summary.is_some()
+            && !stash_conflict
             && !(self.repo.revert_head.is_some() && operation.revert_conflict(&entry))
         {
             self.error = Some(self.logs.len());
         }
-        self.notifications.push(&self.ctx, operation, &entry);
+        self.notifications
+            .push(&self.ctx, operation, &entry, stash_conflict);
         self.record_log(entry);
     }
 

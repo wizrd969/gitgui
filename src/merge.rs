@@ -189,7 +189,8 @@ impl Workspace {
                         r.kind == git::RefType::Branch && &r.id == id && r.label != current
                     })
                 })
-                .map(|r| r.label.as_str());
+                .map(|r| r.label.as_str())
+                .or(self.repo.stash_restore.as_ref().map(|_| "the stash"));
         let (modified, deleted) = if ours {
             (current, incoming.unwrap_or("the other"))
         } else {
@@ -233,6 +234,26 @@ impl Workspace {
         });
     }
 
+    fn abort_stash_button(&mut self, ui: &mut Ui, size: egui::Vec2) {
+        const LABEL: &str = "Abort Stash Restore";
+        if ui
+            .add(Negative.button(LABEL).min_size(size))
+            .on_hover_text(
+                "Undo changes from this stash, including resolved files. Keep the stash.",
+            )
+            .clicked()
+        {
+            if let Some(restore) = self.repo.stash_restore.clone() {
+                self.task(LABEL, RecordKind::None, false, move |root| {
+                    Ok(Done {
+                        aborted_stash: true,
+                        ..Done::text(restore.abort(root)?)
+                    })
+                });
+            }
+        }
+    }
+
     pub fn merge_inspector(&mut self, ui: &mut Ui) {
         let conflicts: Vec<_> = self
             .repo
@@ -243,6 +264,7 @@ impl Workspace {
             .collect();
         let browsing = !self.selected.is_empty();
         let reverting = self.repo.revert_head.is_some();
+        let restoring = self.repo.stash_restore.is_some();
         let staged = self.repo.changes.iter().filter(|f| f.staged()).count();
         let skip = reverting && conflicts.is_empty() && staged == 0;
         let ready =
@@ -255,6 +277,8 @@ impl Workspace {
         };
         let label = if browsing {
             format!("Return to {op}")
+        } else if restoring {
+            "Resolve Conflicts".into()
         } else if skip {
             "Skip Commit".into()
         } else if reverting {
@@ -264,7 +288,14 @@ impl Workspace {
         } else {
             "No Changes to Merge".into()
         };
-        let compact = ui.available_width() < if reverting { 300. } else { 232. };
+        let compact = ui.available_width()
+            < if restoring {
+                328.
+            } else if reverting {
+                300.
+            } else {
+                232.
+            };
         TopBottomPanel::bottom("merge-actions")
             .exact_height(if compact { 73. } else { 60. })
             .show_separator_line(false)
@@ -288,19 +319,27 @@ impl Workspace {
                     };
                     let size = vec2(w, if compact { 26. } else { 40. });
                     let role = if browsing || skip { Neutral } else { Positive };
-                    let finish =
-                        ui.add_enabled(browsing || ready, role.button(label).min_size(size));
+                    let finish = ui.add_enabled(
+                        browsing || restoring || ready,
+                        role.button(label).min_size(size),
+                    );
                     if finish.clicked() {
                         if browsing {
                             self.select("");
                             self.scroll_to_wip = true;
+                        } else if restoring {
+                            if let Some(path) = conflicts.first() {
+                                self.resolve(path.clone());
+                            }
                         } else if skip {
                             self.sequence("skip");
                         } else {
                             self.commit(false);
                         }
                     }
-                    if ui.add(Negative.button(abort).min_size(size)).clicked() {
+                    if restoring {
+                        self.abort_stash_button(ui, size);
+                    } else if ui.add(Negative.button(abort).min_size(size)).clicked() {
                         if let Some(target) = self.repo.revert_head.clone() {
                             self.task(abort, RecordKind::None, false, move |root| {
                                 git::verify_revert(root, &target)?;
@@ -352,6 +391,20 @@ impl Workspace {
         );
         divider(ui);
 
+        if restoring {
+            Frame::NONE
+                .fill(mix(PANEL, AMBER, 0.09))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(
+                            "Your stash was kept. Resolve the conflicts or abort the restore.",
+                        )
+                        .color(BRIGHT),
+                    );
+                });
+        }
         self.commit_composer(ui);
 
         let height = ui.available_height();

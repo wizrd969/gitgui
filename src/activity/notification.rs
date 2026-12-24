@@ -82,6 +82,7 @@ enum Kind {
 struct Notification {
     id: usize,
     kind: Kind,
+    stash_conflict: bool,
     title: String,
     detail: String,
     started: f64,
@@ -95,7 +96,13 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    pub(super) fn push(&mut self, ctx: &egui::Context, operation: Operation, entry: &LogEntry) {
+    pub(super) fn push(
+        &mut self,
+        ctx: &egui::Context,
+        operation: Operation,
+        entry: &LogEntry,
+        stash_conflict: bool,
+    ) {
         use Action::*;
         let label = operation.label();
         let (action, context) = match &operation {
@@ -112,8 +119,24 @@ impl Notifications {
                 _ => label,
             };
             let reason = failure_reason(output);
-            let detail = if operation.revert_conflict(entry) {
+            let applying_stash = matches!(action, Some(ApplyStash | Pop));
+            let detail = if stash_conflict || operation.revert_conflict(entry) {
                 "There are merge conflicts that need to be resolved".into()
+            } else if applying_stash
+                && reason.starts_with("error: Your local changes to the following files")
+            {
+                // Git refused to start the merge. There are no conflict stages to resolve.
+                let count = output
+                    .lines()
+                    .skip_while(|line| *line != reason)
+                    .skip(1)
+                    .take_while(|line| line.starts_with('\t'))
+                    .count();
+                match count {
+                    0 => "Commit or stash your local changes first.".into(),
+                    1 => "1 conflict prevents stash application. Commit or stash your local changes first.".into(),
+                    n => format!("{n} conflicts prevent stash application. Commit or stash your local changes first."),
+                }
             } else if reason.ends_with(':') {
                 output
                     .split_once(reason)
@@ -123,7 +146,12 @@ impl Notifications {
             } else {
                 reason.into()
             };
-            (Kind::Error, format!("{name} Failed"), detail, 10.)
+            let title = if applying_stash {
+                "Error Applying Stash".into()
+            } else {
+                format!("{name} Failed")
+            };
+            (Kind::Error, title, detail, 10.)
         } else if let Some(hook) = output.lines().last().filter(|line| is_hook_failure(line)) {
             (Kind::Info, format!("{label} completed"), hook.into(), 10.)
         } else if action == Some(Merge)
@@ -175,6 +203,7 @@ impl Notifications {
         self.items.push(Notification {
             id,
             kind,
+            stash_conflict,
             title,
             detail,
             started: now,
@@ -183,11 +212,13 @@ impl Notifications {
         });
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) {
+    pub fn show(&mut self, ctx: &egui::Context, restoring_stash: bool) {
         const SLIDE: f64 = 0.5;
         let now = ctx.input(|i| i.time);
-        self.items
-            .retain(|n| n.paused.is_some() || now < n.expires + SLIDE);
+        self.items.retain(|n| {
+            (!n.stash_conflict || restoring_stash)
+                && (n.paused.is_some() || now < n.expires + SLIDE)
+        });
         let mut bottom = 32.;
         let width = 352_f32.min(ctx.screen_rect().width() - 32.);
         for item in self.items.iter_mut().rev() {

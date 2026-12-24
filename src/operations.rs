@@ -435,6 +435,7 @@ pub(super) fn remote_branch_source(root: &Path, remote: &str, tracking: &str) ->
 
 pub struct Done {
     pub text: String,
+    pub aborted_stash: bool,
     pub opened: Option<PathBuf>,
     pub submodule_error: Option<String>,
     pub remote_fetch: Option<(String, Result<String>)>,
@@ -445,6 +446,7 @@ impl Done {
     pub fn text(s: String) -> Self {
         Self {
             text: s,
+            aborted_stash: false,
             opened: None,
             submodule_error: None,
             remote_fetch: None,
@@ -511,7 +513,36 @@ fn merge_output(root: &Path, args: &[&str]) -> Result<String> {
     git::console_output(root, &command, None)
 }
 
-pub fn merge(root: &Path, source: &str, options: &[&str]) -> Result<String> {
+pub fn merge(root: &Path, source: &str, mode: usize) -> Result<String> {
+    let option = match mode {
+        1 => Some("--no-ff"),
+        2 => Some("--ff-only"),
+        3 => Some("--squash"),
+        _ if is_remote_branch(root, source) => Some("--no-ff"),
+        _ => None,
+    };
+    merge_with_options(root, source, option.as_slice())
+}
+
+fn is_remote_branch(root: &Path, source: &str) -> bool {
+    if source.starts_with("refs/") {
+        return source.starts_with("refs/remotes/");
+    }
+    // Let Git disambiguate short names entered in the merge dialog.
+    git::git(
+        root,
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            "--verify",
+            "--end-of-options",
+            source,
+        ],
+    )
+    .is_ok_and(|name| name.starts_with("refs/remotes/"))
+}
+
+fn merge_with_options(root: &Path, source: &str, options: &[&str]) -> Result<String> {
     let short;
     let source = if source.starts_with("refs/") {
         short = git::git(
@@ -592,7 +623,7 @@ fn pull(root: &Path, remote: &str, source: &str, mode: usize) -> Result<String> 
     } else {
         "FETCH_HEAD"
     };
-    let merged = merge(root, operand, &options)?;
+    let merged = merge_with_options(root, operand, &options)?;
     Ok([fetched, merged]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -814,13 +845,7 @@ impl Form {
                 {
                     return Err("The checked-out branch changed. Reopen the merge menu.".into());
                 }
-                let option = match self.mode {
-                    1 => Some("--no-ff"),
-                    2 => Some("--ff-only"),
-                    3 => Some("--squash"),
-                    _ => None,
-                };
-                merge(root, a, option.as_slice())?
+                merge(root, a, self.mode)?
             }
             Rebase => {
                 let id = revision(root, a)?;
@@ -886,20 +911,9 @@ impl Form {
                 g(&v)?
             }
             Pop | ApplyStash | DropStash => {
-                if !b.is_empty() {
-                    if revision(root, a)? != b {
-                        return Err("The selected stash changed. Select it again.".into());
-                    }
-                    if self.action != DropStash {
-                        let status = git::execute(root, &["status", "--porcelain", "-z"], None)?;
-                        let files = git::parse_status(&status);
-                        if files.iter().any(|f| f.staged() || f.conflict()) {
-                            return Err("Cannot apply stash while anything is staged. Stash, commit, or unstage first.".into());
-                        }
-                        if c != "dirty" && files.iter().any(git::Change::unstaged) {
-                            return Err("The working tree changed. Select the stash again.".into());
-                        }
-                    }
+                let id = revision(root, field(a)?)?;
+                if !b.is_empty() && id != b {
+                    return Err("The selected stash changed. Select it again.".into());
                 }
                 let mut v = vec![
                     "stash",
@@ -914,8 +928,12 @@ impl Form {
                 if self.flag && self.action != DropStash {
                     v.push("--index")
                 }
-                v.push(field(a)?);
-                g(&v)?
+                v.push(a);
+                if self.action == DropStash {
+                    g(&v)?
+                } else {
+                    git::apply_stash(root, &v, &id, b.is_empty() || c == "dirty")?
+                }
             }
             Fetch => fetch(root, a)?,
             Pull => {

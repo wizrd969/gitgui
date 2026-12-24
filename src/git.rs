@@ -1,3 +1,6 @@
+mod stash;
+pub use stash::{apply_stash, StashRestore};
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
@@ -423,6 +426,12 @@ pub fn discard_all(
     if shown.is_empty() {
         return Ok(());
     }
+    discard_paths(&current, shown, modules)
+}
+
+fn discard_paths(current: &Repo, shown: &[Change], modules: &[DirtySubmodule]) -> Result<()> {
+    let root = &current.root;
+    let head = &current.head;
     let mut tracked = HashSet::new();
     let mut untracked = Vec::new();
     for f in shown {
@@ -448,29 +457,7 @@ pub fn discard_all(
         }
     }
     if !tracked.is_empty() {
-        // Restoring a file can otherwise silently replace a directory containing ignored files.
-        let parents: HashSet<_> = tracked.iter().flat_map(|path| path.ancestors()).collect();
-        let ignored = execute(
-            root,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "-z",
-            ],
-            None,
-        )?;
-        for name in ignored.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-            let path = PathBuf::from(os(name));
-            if parents.contains(path.as_path()) || path.ancestors().any(|p| tracked.contains(p)) {
-                return Err(format!(
-                    "Move the ignored path {} out of the way before discarding changes.",
-                    path.display()
-                ));
-            }
-        }
+        protect_ignored(root, &tracked, "discarding changes")?;
         let source = if head.is_empty() {
             txt(&execute(
                 root,
@@ -483,26 +470,67 @@ pub fn discard_all(
             head.to_owned()
         };
         discard_submodules(modules)?;
-        let mut pathspecs = Vec::new();
-        for path in tracked {
-            pathspecs.extend_from_slice(path.as_os_str().as_encoded_bytes());
-            pathspecs.push(0);
-        }
-        execute(
-            root,
-            &[
-                "--literal-pathspecs",
-                "restore",
-                "--source",
-                &source,
-                "--staged",
-                "--worktree",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            Some(&pathspecs),
-        )?;
+        restore_paths(root, &source, tracked, true)?;
     }
+    discard_untracked(root, &untracked)
+}
+
+// Restoring a file can otherwise silently replace an ignored file or directory.
+fn protect_ignored(root: &Path, tracked: &HashSet<&Path>, action: &str) -> Result<()> {
+    let parents: HashSet<_> = tracked.iter().flat_map(|path| path.ancestors()).collect();
+    let ignored = execute(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        None,
+    )?;
+    for name in ignored.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+        let path = PathBuf::from(os(name));
+        if parents.contains(path.as_path()) || path.ancestors().any(|p| tracked.contains(p)) {
+            return Err(format!(
+                "Move the ignored path {} out of the way before {action}.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn restore_paths<'a>(
+    root: &Path,
+    source: &str,
+    paths: impl IntoIterator<Item = &'a Path>,
+    staged: bool,
+) -> Result<()> {
+    let mut pathspecs = Vec::new();
+    for path in paths {
+        pathspecs.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        pathspecs.push(0);
+    }
+    if !pathspecs.is_empty() {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            "--source",
+            source,
+            "--worktree",
+        ];
+        if staged {
+            args.push("--staged");
+        }
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        execute(root, &args, Some(&pathspecs))?;
+    }
+    Ok(())
+}
+
+fn discard_untracked(root: &Path, untracked: &[&OsStr]) -> Result<()> {
     for paths in untracked.chunks(64) {
         // Restoring the index or .gitignore can reclassify a path. Only unlink confirmed files still outside the index.
         let mut query = args(&[
@@ -571,6 +599,16 @@ pub struct Stash {
 }
 
 impl Stash {
+    fn message_text(subject: &str) -> &str {
+        subject
+            .strip_prefix("On ")
+            .or_else(|| subject.strip_prefix("WIP on "))
+            .and_then(|s| s.split_once(": "))
+            .map(|(_, s)| s)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(subject)
+    }
+
     fn list(root: &Path) -> Result<Vec<Self>> {
         let bytes = execute(
             root,
@@ -591,13 +629,7 @@ impl Stash {
                 let parents = txt(f[2]);
                 let mut snapshots = parents.split_whitespace().skip(1);
                 let subject = txt(f[3]);
-                let message = subject
-                    .strip_prefix("On ")
-                    .or_else(|| subject.strip_prefix("WIP on "))
-                    .and_then(|s| s.split_once(": "))
-                    .map(|(_, s)| s)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&subject);
+                let message = Self::message_text(&subject);
                 Some(Self {
                     selector: txt(f[0]),
                     id: txt(f[1]),
@@ -1134,6 +1166,7 @@ pub struct Repo {
     pub worktrees: Vec<PathBuf>,
     pub modules: Vec<PathBuf>,
     pub op: String,
+    pub stash_restore: Option<StashRestore>,
     pub revert_head: Option<String>,
     pub pending_message: Option<(&'static str, String)>,
     pub merge_parents: Vec<String>,
@@ -1210,8 +1243,8 @@ impl Repo {
         Ok(dirty)
     }
 
-    pub fn resolving_merge_or_revert(&self) -> bool {
-        self.op == "merge" || self.revert_head.is_some()
+    pub fn resolving_conflicts(&self) -> bool {
+        self.op == "merge" || self.revert_head.is_some() || self.stash_restore.is_some()
     }
 
     pub fn can_edit_history(&self) -> bool {
@@ -1244,6 +1277,8 @@ impl Repo {
             });
         }
         let dir = git_dir(root)?;
+        // A refresh already in flight must not expire a later stash restore.
+        let stash_restore = StashRestore::read(&dir);
         let head = git(root, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
         let branch = git(root, &["branch", "--show-current"]).unwrap_or_default();
         let bare = git(root, &["rev-parse", "--is-bare-repository"])? == "true";
@@ -1343,7 +1378,11 @@ impl Repo {
                 .map(|i| PathBuf::from(os(&s[i + 1..])))
         })
         .collect();
-        let op = operation(&dir).to_owned();
+        let mut op = operation(&dir).to_owned();
+        let stash_restore = stash_restore.filter(|s| s.active(&dir, &head, &branch, &changes, &op));
+        if stash_restore.is_some() {
+            op = "stash restore".into();
+        }
         let revert_head = if op == "revert" {
             Some(
                 std::fs::read_to_string(dir.join("REVERT_HEAD"))
@@ -1378,7 +1417,7 @@ impl Repo {
             }
             resolved_files.sort();
             resolved_files.dedup();
-        } else if revert_head.is_some() {
+        } else if revert_head.is_some() || stash_restore.is_some() {
             resolved_files.extend(
                 changes
                     .iter()
@@ -1434,6 +1473,7 @@ impl Repo {
             worktrees,
             modules,
             op,
+            stash_restore,
             revert_head,
             pending_message,
             merge_parents,

@@ -31,8 +31,18 @@ pub struct Draft {
     pub body: String,
     pub amend: bool,
     pub signing_override: Option<bool>,
+    stash_prefill: bool,
 }
 impl Draft {
+    fn message_parts(message: &str) -> (&str, &str) {
+        let message = message.trim_end();
+        let (title, body) = message.split_once('\n').unwrap_or((message, ""));
+        (
+            title.trim_end_matches('\r'),
+            body.trim_start_matches(['\r', '\n']),
+        )
+    }
+
     fn from_git_message(root: &Path, file: &str) -> Result<Self> {
         let raw = fs::read(git::git_dir(root)?.join(file)).map_err(|e| e.to_string())?;
         let message = git::txt(&git::execute(
@@ -40,11 +50,10 @@ impl Draft {
             &["stripspace", "--strip-comments"],
             Some(&raw),
         )?);
-        let message = message.trim_end();
-        let (title, body) = message.split_once('\n').unwrap_or((message, ""));
+        let (title, body) = Self::message_parts(&message);
         Ok(Self {
             title: title.into(),
-            body: body.trim_start_matches('\n').into(),
+            body: body.into(),
             ..Self::default()
         })
     }
@@ -451,6 +460,7 @@ impl Workspace {
         let Some((file, target)) = &self.repo.pending_message else {
             self.prefs.operation_drafts.remove(root);
             self.draft = self.prefs.drafts.get(root).cloned().unwrap_or_default();
+            self.prefill_stash_message();
             return;
         };
         if let Some((_, draft)) = self
@@ -470,6 +480,23 @@ impl Workspace {
             }
         }
     }
+    fn prefill_stash_message(&mut self) {
+        let Some(restore) = &self.repo.stash_restore else {
+            self.draft.stash_prefill = false;
+            return;
+        };
+        if !self.draft.amend
+            && !self.draft.stash_prefill
+            && self.draft.title.is_empty()
+            && self.draft.body.is_empty()
+        {
+            let (title, body) = Draft::message_parts(&restore.message);
+            self.draft.title = title.into();
+            self.draft.body = body.into();
+            self.draft.stash_prefill = true;
+        }
+    }
+
     pub fn open(&mut self, p: &Path, target: OpenIn) {
         if self.busy() {
             return;
@@ -567,7 +594,7 @@ impl Workspace {
                     && self.selected.is_empty()
                     && self.prefs.right
                     && self.view.shows_history_panels()
-                    && !self.repo.resolving_merge_or_revert() =>
+                    && !self.repo.resolving_conflicts() =>
             {
                 Indicator::FileGroups
             }
@@ -579,7 +606,7 @@ impl Workspace {
         ))
     }
     pub(super) fn select_default(&mut self) {
-        if self.repo.resolving_merge_or_revert() {
+        if self.repo.resolving_conflicts() {
             self.prefs.right = true;
         }
         let show_commit = self.repo.changes.is_empty()
@@ -765,7 +792,9 @@ impl Workspace {
     fn update_repo(&mut self, repo: Repo, reload_diff: bool) {
         let became_clean = !self.repo.changes.is_empty() && repo.changes.is_empty();
         let draft_changed = self.repo.pending_message != repo.pending_message;
-        let entered = draft_changed && repo.pending_message.is_some();
+        let stash_changed = self.repo.stash_restore.is_some() != repo.stash_restore.is_some();
+        let entered = draft_changed && repo.pending_message.is_some()
+            || stash_changed && repo.stash_restore.is_some();
         let left = draft_changed && self.repo.pending_message.is_some();
         let stash_removed = self
             .repo
@@ -778,6 +807,8 @@ impl Workspace {
         self.repo = repo;
         if draft_changed {
             self.restore_draft();
+        } else if stash_changed {
+            self.prefill_stash_message();
         }
         self.restore_ref_layout();
         if let View::Conflict(c) = &self.view {
@@ -1464,7 +1495,7 @@ impl Workspace {
         let merging = self.repo.op == "merge";
         let revert_head = self.repo.revert_head.clone();
         let cherry_picking = self.repo.op == "cherry-pick";
-        let resolving = self.repo.resolving_merge_or_revert() || cherry_picking;
+        let resolving = merging || revert_head.is_some() || cherry_picking;
         let message_file = self.repo.pending_message.as_ref().map(|(file, _)| *file);
         if d.title.trim().is_empty() && !merging {
             self.report_error("Commit", "Enter a commit message.");
@@ -1649,6 +1680,17 @@ impl Workspace {
                     if j.commit {
                         self.draft = Draft::default();
                         self.save();
+                    }
+                    // Discard only the untouched suggestion. Keep anything the user typed.
+                    if d.aborted_stash && self.draft.stash_prefill {
+                        if let Some(restore) = &self.repo.stash_restore {
+                            if Draft::message_parts(&restore.message)
+                                == (self.draft.title.as_str(), self.draft.body.as_str())
+                            {
+                                self.draft.title.clear();
+                                self.draft.body.clear();
+                            }
+                        }
                     }
                     if let Some(p) = d.opened {
                         self.open(&p, OpenIn::NewTab);

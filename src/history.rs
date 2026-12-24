@@ -159,7 +159,7 @@ impl Workspace {
         }
     }
     pub fn working_row_visible(&self) -> bool {
-        self.repo.resolving_merge_or_revert()
+        self.repo.resolving_conflicts()
             || !self.repo.changes.is_empty()
                 && self.search.as_deref().unwrap_or("").trim().is_empty()
     }
@@ -530,6 +530,7 @@ impl Workspace {
                             }
                         }
                     }
+                    let mut dragged_ref = None;
                     if refw > 0. && self.branch_edit.is_some() && self.selected == c.id {
                         let field = Rect::from_min_max(
                             pos2(r.left() + 7., r.top()),
@@ -540,7 +541,7 @@ impl Workspace {
                         }
                         self.branch_input(ui, field);
                     } else if refw > 0. {
-                        self.graph_ref_badges(ui, &resp, index, node, refw, color);
+                        dragged_ref = self.graph_ref_badges(ui, &resp, index, node, refw, color);
                     }
                     if let Some(node) = node {
                         let mut icon = gp.clone();
@@ -607,7 +608,7 @@ impl Workspace {
                         )
                     }
                     if c.stash.is_none() && (self.multi.is_none() || !sel) {
-                        resp.dnd_set_drag_payload(c.id.clone());
+                        resp.dnd_set_drag_payload(dragged_ref.unwrap_or_else(|| c.id.clone()));
                     }
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), sel, &c.subject));
                     if resp.clicked() {
@@ -638,7 +639,7 @@ impl Workspace {
                 } else {
                     let sel = self.selected.is_empty();
                     let count = self.repo.changes.iter().filter(|f| f.conflict()).count();
-                    if self.repo.op == "merge" || self.repo.revert_head.is_some() && count > 0 {
+                    if self.repo.op == "merge" || self.repo.resolving_conflicts() && count > 0 {
                         p.rect_filled(
                             highlight,
                             0.,

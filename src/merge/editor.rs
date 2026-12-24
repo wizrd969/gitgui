@@ -225,6 +225,9 @@ impl Workspace {
                                 self.task("Resolve conflict", RecordKind::None, false, file.save(None));
                             }
                         }
+                        if self.repo.stash_restore.is_some() {
+                            self.abort_stash_button(ui, egui::Vec2::ZERO);
+                        }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(
@@ -269,6 +272,8 @@ impl Workspace {
                     column.spacing_mut().item_spacing = vec2(0., 0.);
                     let (name, action) = if side == 0 {
                         ("Current (ours)", "Use ours")
+                    } else if self.repo.stash_restore.is_some() {
+                        ("Stashed changes", "Use stash")
                     } else {
                         ("Incoming (theirs)", "Use theirs")
                     };

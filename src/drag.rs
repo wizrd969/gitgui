@@ -168,7 +168,7 @@ impl Workspace {
                         git::git(root, &["switch", "--", &branch])?;
                     }
                     let output = if merging {
-                        merge(root, &other, &[])
+                        merge(root, &other, 0)
                     } else {
                         git::console_output(root, &["rebase", "--autostash", &other_tip], None)
                     };

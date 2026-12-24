@@ -57,7 +57,7 @@ fn card_date(date: &str) -> String {
 impl Workspace {
     pub fn inspector(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(0., 0.);
-        if self.repo.resolving_merge_or_revert() {
+        if self.repo.resolving_conflicts() {
             self.merge_inspector(ui);
             return;
         }
@@ -190,7 +190,7 @@ impl Workspace {
 
     fn commit_options(&mut self, ui: &mut Ui) {
         let can_amend = !self.repo.head.is_empty()
-            && !self.repo.resolving_merge_or_revert()
+            && !self.repo.resolving_conflicts()
             && self.repo.op != "cherry-pick";
         let mut amend = can_amend && self.draft.amend;
         let default = self.repo.identity.signing.effective;

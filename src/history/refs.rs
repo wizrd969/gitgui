@@ -54,7 +54,7 @@ impl<'a> RefIcons<'a> {
         tag: Rect,
         ink: Color32,
         badge_fill: Color32,
-    ) -> bool {
+    ) -> Option<Rect> {
         let p = ui.painter_at(tag.intersect(row.rect));
         let symbol = match self.reference.kind {
             RefType::Tag => "tag",
@@ -65,7 +65,7 @@ impl<'a> RefIcons<'a> {
         if self.reference.kind != RefType::Remote {
             glyph(&p, at, symbol, 14., ink);
         }
-        let mut over_remote = false;
+        let mut remote_icon = None;
         if self.paired || self.reference.kind == RefType::Remote {
             let (label, at) = if self.paired {
                 (
@@ -79,11 +79,12 @@ impl<'a> RefIcons<'a> {
             let remote = target.and_then(|(name, _)| app.repo.avatar_remote(name));
             app.avatars.paint_branch_remote(&p, at, 13., remote, ink);
             let hit = Rect::from_center_size(at, vec2(14., tag.height()));
-            over_remote = ui
+            remote_icon = Some(hit);
+            if ui
                 .ctx()
                 .pointer_hover_pos()
-                .is_some_and(|p| hit.contains(p));
-            if over_remote {
+                .is_some_and(|p| hit.contains(p))
+            {
                 let hint = match target {
                     Some((remote, branch)) => format!("{remote} -> {branch} (Remote Branch)"),
                     None => format!("{label} (Remote Branch)"),
@@ -103,7 +104,7 @@ impl<'a> RefIcons<'a> {
                 row.clone().on_hover_text(self.reference.tracking_hint());
             }
         }
-        over_remote
+        remote_icon
     }
 }
 
@@ -138,15 +139,13 @@ impl Workspace {
         node: Option<Pos2>,
         column: f32,
         color: Color32,
-    ) {
+    ) -> Option<String> {
         let commit = &self.repo.commits[index].id;
         let highlighted = row.hovered() || self.multi.is_none() && self.selected == *commit;
         let (mut items, inherited) = match self.repo.labels.get(commit) {
             Some(items) => (items.clone(), false),
             None if highlighted => {
-                let Some(tip) = self.repo.graph[index].branch_tip else {
-                    return;
-                };
+                let tip = self.repo.graph[index].branch_tip?;
                 let branches = self.repo.labels[&self.repo.commits[tip].id]
                     .iter()
                     .copied()
@@ -154,7 +153,7 @@ impl Workspace {
                     .collect();
                 (branches, true)
             }
-            None => return,
+            None => return None,
         };
         items.sort_by_key(|&i| {
             let r = &self.repo.refs[i];
@@ -217,7 +216,7 @@ impl Workspace {
             glyph(&p, tag.left_center() + vec2(10., 0.), "check", 13., ink);
         }
         let stack = ui.make_persistent_id(("branch-stack", &self.repo.root, commit));
-        let over_remote = icons.paint(
+        let remote_icon = icons.paint(
             self,
             ui,
             row,
@@ -247,9 +246,20 @@ impl Workspace {
         }
         .intersect(row.rect);
         if inherited {
-            return;
+            return None;
+        }
+        // The badge and commit share a row. Use the press point before the pointer moves away.
+        if row.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin())?;
+            if tracking_pair && remote_icon.is_some_and(|icon| icon.contains(origin)) {
+                return Some(self.repo.refs[items[1]].full.clone());
+            }
+            if reference.kind == RefType::Remote && tag.contains(origin) {
+                return Some(reference.full);
+            }
         }
 
+        let over_remote = remote_icon.is_some_and(|icon| ui.rect_contains_pointer(icon));
         let over_tag = ui.rect_contains_pointer(bounds);
         if let Some(at) = row
             .interact_pointer_pos()
@@ -261,11 +271,11 @@ impl Workspace {
             if name_hidden && over_tag && !over_remote {
                 row.clone().on_hover_text_at_pointer(&reference.label);
             }
-            return;
+            return None;
         }
         if over_remote || self.ref_menu.is_some() || !ui.is_enabled() || !ui.is_rect_visible(bounds)
         {
-            return;
+            return None;
         }
         let layer = egui::LayerId::new(egui::Order::Foreground, stack);
         let over_stack = ui
@@ -276,6 +286,7 @@ impl Workspace {
         if row.hovered() && over_tag || over_stack {
             self.expanded_ref_badges(ui, stack, bounds, &mut items, color);
         }
+        None
     }
 
     fn expanded_ref_badges(

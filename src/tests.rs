@@ -6651,6 +6651,81 @@ fn branch_menu_targets_the_named_ref_and_keeps_the_checkout() {
 }
 
 #[test]
+fn direct_remote_merges_show_both_parents_in_the_graph() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "one", "Base");
+    let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+    git(root, &["remote", "add", "origin", "."]).unwrap();
+    change(root, "notes", "two", "Incoming work");
+    let tip = git(root, &["rev-parse", "HEAD"]).unwrap();
+    git(root, &["update-ref", "refs/remotes/origin/work", &tip]).unwrap();
+    let title = "Merge remote-tracking branch 'origin/work'";
+    for source in ["sidebar", "graph badge", "commit menu", "tracking icon"] {
+        git(root, &["reset", "--hard", &base]).unwrap();
+        if source == "sidebar" {
+            git(root, &["switch", "--detach", &base]).unwrap();
+        }
+        if source == "tracking icon" {
+            git(root, &["branch", "--track", "tracked", "origin/work"]).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+        let view = frame(&mut app, &ctx, vec![]);
+        let sidebar = egui::containers::panel::PanelState::load(&ctx, "references".into())
+            .unwrap()
+            .rect;
+        let graph = egui::Rect::from_min_max(sidebar.right_top(), ctx.screen_rect().right_bottom());
+        let main = label_position(&view, sidebar, "main");
+        match source {
+            "sidebar" => drag(&mut app, &ctx, label_position(&view, sidebar, "work"), main),
+            "graph badge" => drag(
+                &mut app,
+                &ctx,
+                label_position(&view, graph, "origin/work"),
+                main,
+            ),
+            "tracking icon" => {
+                let label = label_rect(&view, graph, "tracked").unwrap();
+                drag(
+                    &mut app,
+                    &ctx,
+                    label.right_center() + egui::vec2(33., 0.),
+                    main,
+                );
+            }
+            _ => pointer_click(
+                &mut app,
+                &ctx,
+                label_position(&view, graph, "Incoming work"),
+                egui::PointerButton::Secondary,
+            ),
+        }
+        click_label(&mut app, &ctx, "Merge origin/work into main");
+        wait_for_job(&mut app);
+        assert!(app.error.is_none(), "{source}: {:?}", app.error);
+        let head = git(root, &["rev-parse", "main"]).unwrap();
+        assert_eq!(app.repo.branch, "main");
+        assert_eq!(app.repo.head, head);
+        let row = app
+            .visible_commits("")
+            .find(|&i| app.repo.commits[i].id == head)
+            .unwrap();
+        assert_eq!(
+            app.repo.commits[row].parents,
+            [base.clone(), tip.clone()],
+            "{source}"
+        );
+        assert_eq!(app.repo.graph[row].outgoing.len(), 2);
+        label_position(&frame(&mut app, &ctx, vec![]), graph, title);
+    }
+    git(root, &["reset", "--hard", &base]).unwrap();
+    action(root, Action::Merge, &["origin/work"]).unwrap();
+    assert_eq!(git(root, &["rev-parse", "HEAD^2"]).unwrap(), tip);
+}
+
+#[test]
 fn dropped_branch_merges_into_the_named_target_on_click() {
     let tmp = temp();
     let p = tmp.path();
@@ -8195,6 +8270,188 @@ fn stash_questions_depend_on_local_changes_and_keep_the_selected_stash() {
         .details
         .text
         .contains("selected stash changed"));
+}
+
+#[test]
+fn conflicted_pop_opens_the_resolver_and_abort_only_undoes_the_stash() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    for path in ["first", "second", "auto", "local", "missing"] {
+        fs::write(root.join(path), "base\n").unwrap();
+    }
+    git(root, &["add", "."]).unwrap();
+    git(root, &["commit", "-m", "Base"]).unwrap();
+    for path in [
+        "first", "second", "auto", "missing", "added", "new [1]", "existing",
+    ] {
+        fs::write(root.join(path), "stashed\n").unwrap();
+    }
+    git(root, &["add", "added"]).unwrap();
+    git(root, &["stash", "push", "-u", "-m", "Draft"]).unwrap();
+    fs::write(root.join("second"), "current\n").unwrap();
+    git(root, &["add", "second"]).unwrap();
+    change(root, "first", "current\n", "Update both");
+    fs::write(root.join("local"), "my edit\n").unwrap();
+    fs::write(root.join("existing"), "keep this\n").unwrap();
+    fs::remove_file(root.join("missing")).unwrap();
+    let before = git(root, &["status", "--porcelain", "-uall"]).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let head = app.repo.head.clone();
+    let stash = app.repo.stashes[0].id.clone();
+    app.select(&stash);
+    app.prefs.right = false;
+    app.draft.title = "My draft".into();
+    app.form(Action::Pop, Some("stash@{0}"));
+    click_label(&mut app, &ctx, "Pop Stash");
+    wait_for_job(&mut app);
+    assert!(app.repo.stash_restore.is_some() && app.error.is_none());
+    assert!(app.selected.is_empty() && app.prefs.right && app.working_row_visible());
+    assert_eq!(fs::read(root.join("new [1]")).unwrap(), b"stashed\n");
+    assert_eq!(git(root, &["show", ":auto"]).unwrap(), "stashed");
+    frame(&mut app, &ctx, vec![]);
+    let view = frame(&mut app, &ctx, vec![]);
+    for label in [
+        "2 file conflicts were found when attempting to merge into main",
+        "Merge conflicts detected",
+        "Error Applying Stash",
+        "There are merge conflicts that need to be resolved",
+        "Your stash was kept. Resolve the conflicts or abort the restore.",
+        "Conflicted Files (2)",
+        "Resolved Files (3)",
+        "My draft",
+        "Abort Stash Restore",
+    ] {
+        label_position(&view, egui::Rect::EVERYTHING, label);
+    }
+    click_label(&mut app, &ctx, "Resolve Conflicts");
+    click_label(&mut app, &ctx, "Use stash");
+    click_label(&mut app, &ctx, "Save and stage result");
+    wait_for_job(&mut app);
+    assert_eq!(git(root, &["show", ":first"]).unwrap(), "stashed");
+    assert_eq!(app.draft.title, "My draft");
+    fs::write(root.join("later"), "unrelated\n").unwrap();
+    git(root, &["add", "later"]).unwrap();
+    app.open(root, workspace::OpenIn::CurrentTab);
+    assert_eq!(app.repo.changes.iter().filter(|f| f.conflict()).count(), 1);
+    app.select(&head);
+    click_label(&mut app, &ctx, "Abort Stash Restore");
+    wait_for_job(&mut app);
+    assert!(app.error.is_none() && app.repo.op.is_empty());
+    assert_eq!(app.draft.title, "My draft");
+    assert_eq!(git(root, &["show", ":later"]).unwrap(), "unrelated");
+    git(root, &["rm", "-f", "later"]).unwrap();
+    assert_eq!(
+        git(root, &["status", "--porcelain", "-uall"]).unwrap(),
+        before
+    );
+    assert_eq!(fs::read(root.join("local")).unwrap(), b"my edit\n");
+    assert_eq!(fs::read(root.join("existing")).unwrap(), b"keep this\n");
+    assert_eq!(app.repo.head, head);
+    assert_eq!(app.repo.stashes[0].id, stash);
+}
+
+#[test]
+fn stash_apply_conflicts_finish_without_committing_or_dropping_the_stash() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "base\n", "Base");
+    fs::write(root.join("notes"), "stashed\n").unwrap();
+    git(
+        root,
+        &[
+            "stash",
+            "push",
+            "-m",
+            "Update notes\n\nReview before committing",
+        ],
+    )
+    .unwrap();
+    change(root, "notes", "current\n", "Update");
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let head = app.repo.head.clone();
+    let stash = app.repo.stashes[0].id.clone();
+    app.form(Action::ApplyStash, Some("stash@{0}"));
+    wait_for_job(&mut app);
+    assert_eq!(app.draft.title, "Update notes");
+    assert_eq!(app.draft.body, "Review before committing");
+    app.open(root, workspace::OpenIn::CurrentTab);
+    assert_eq!(app.draft.title, "Update notes");
+    click_label(&mut app, &ctx, "notes");
+    click_label(&mut app, &ctx, "Abort Stash Restore");
+    wait_for_job(&mut app);
+    assert!(app.repo.changes.is_empty() && app.repo.op.is_empty());
+    assert!(app.draft.title.is_empty() && app.draft.body.is_empty());
+    assert_eq!(fs::read(root.join("notes")).unwrap(), b"current\n");
+    assert!(find_label(
+        &frame(&mut app, &ctx, vec![]),
+        egui::Rect::EVERYTHING,
+        "Error Applying Stash"
+    )
+    .is_none());
+    app.form(Action::ApplyStash, Some("stash@{0}"));
+    wait_for_job(&mut app);
+    app.draft.title = "My own message".into();
+    click_label(&mut app, &ctx, "Abort Stash Restore");
+    wait_for_job(&mut app);
+    assert_eq!(app.draft.title, "My own message");
+    app.draft = workspace::Draft::default();
+    app.form(Action::ApplyStash, Some("stash@{0}"));
+    wait_for_job(&mut app);
+    let restore = app.repo.stash_restore.clone().unwrap();
+    click_label(&mut app, &ctx, "notes");
+    click_label(&mut app, &ctx, "Use stash");
+    click_label(&mut app, &ctx, "Save and stage result");
+    wait_for_job(&mut app);
+    assert!(app.error.is_none() && app.repo.op.is_empty());
+    assert!(app.repo.stash_restore.is_none() && restore.abort(root).is_err());
+    assert_eq!(app.draft.title, "Update notes");
+    assert_eq!(app.draft.body, "Review before committing");
+    assert_eq!(git(root, &["show", ":notes"]).unwrap(), "stashed");
+    assert_eq!(app.repo.head, head);
+    assert_eq!(app.repo.stashes[0].id, stash);
+}
+
+#[test]
+fn stash_restore_protects_ignored_files_and_only_reports_actual_conflicts() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "base\n", "Base");
+    fs::write(root.join("notes"), "stashed\n").unwrap();
+    fs::write(root.join("config.local"), "stashed\n").unwrap();
+    git(root, &["add", "config.local"]).unwrap();
+    git(root, &["stash", "push"]).unwrap();
+    change(
+        root,
+        ".gitignore",
+        "config.local\n",
+        "Ignore local settings",
+    );
+    fs::write(root.join("config.local"), "private\n").unwrap();
+    let apply = || action(root, Action::ApplyStash, &["stash@{0}"]);
+    assert!(apply().unwrap_err().contains("ignored path"));
+    assert_eq!(fs::read(root.join("config.local")).unwrap(), b"private\n");
+    fs::remove_file(root.join("config.local")).unwrap();
+    fs::write(root.join("notes"), "unsaved\n").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    app.form(Action::ApplyStash, Some("stash@{0}"));
+    click_label(&mut app, &ctx, "Apply Stash");
+    wait_for_job(&mut app);
+    frame(&mut app, &ctx, vec![]);
+    let shown = frame(&mut app, &ctx, vec![]);
+    label_position(
+        &shown,
+        egui::Rect::EVERYTHING,
+        "1 conflict prevents stash application. Commit or stash your local changes first.",
+    );
+    assert!(find_label(&shown, egui::Rect::EVERYTHING, "Abort Stash Restore").is_none());
+    assert_eq!(fs::read(root.join("notes")).unwrap(), b"unsaved\n");
+    assert!(app.repo.stash_restore.is_none());
 }
 
 #[test]
