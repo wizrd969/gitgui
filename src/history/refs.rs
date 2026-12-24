@@ -248,14 +248,18 @@ impl Workspace {
         if inherited {
             return None;
         }
+        let badge_ref = |at| {
+            if tracking_pair && remote_icon.is_some_and(|icon| icon.contains(at)) {
+                items[1]
+            } else {
+                items[0]
+            }
+        };
         // The badge and commit share a row. Use the press point before the pointer moves away.
         if row.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin())?;
-            if tracking_pair && remote_icon.is_some_and(|icon| icon.contains(origin)) {
-                return Some(self.repo.refs[items[1]].full.clone());
-            }
-            if reference.kind == RefType::Remote && tag.contains(origin) {
-                return Some(reference.full);
+            if reference.kind != RefType::Tag && tag.contains(origin) {
+                return Some(self.repo.refs[badge_ref(origin)].full.clone());
             }
         }
 
@@ -265,7 +269,8 @@ impl Workspace {
             .interact_pointer_pos()
             .filter(|_| over_tag && row.secondary_clicked())
         {
-            self.open_ref_menu(row, at, &reference);
+            let selected = self.repo.refs[badge_ref(at)].clone();
+            self.open_ref_menu(row, at, &selected);
         }
         if items.len() == 1 {
             if name_hidden && over_tag && !over_remote {

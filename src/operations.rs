@@ -518,15 +518,16 @@ pub fn merge(root: &Path, source: &str, mode: usize) -> Result<String> {
         1 => Some("--no-ff"),
         2 => Some("--ff-only"),
         3 => Some("--squash"),
-        _ if is_remote_branch(root, source) => Some("--no-ff"),
+        _ if is_branch(root, source) => Some("--no-ff"),
         _ => None,
     };
     merge_with_options(root, source, option.as_slice())
 }
 
-fn is_remote_branch(root: &Path, source: &str) -> bool {
+fn is_branch(root: &Path, source: &str) -> bool {
+    let branch = |name: &str| name.starts_with("refs/heads/") || name.starts_with("refs/remotes/");
     if source.starts_with("refs/") {
-        return source.starts_with("refs/remotes/");
+        return branch(source);
     }
     // Let Git disambiguate short names entered in the merge dialog.
     git::git(
@@ -539,7 +540,7 @@ fn is_remote_branch(root: &Path, source: &str) -> bool {
             source,
         ],
     )
-    .is_ok_and(|name| name.starts_with("refs/remotes/"))
+    .is_ok_and(|name| branch(&name))
 }
 
 fn merge_with_options(root: &Path, source: &str, options: &[&str]) -> Result<String> {

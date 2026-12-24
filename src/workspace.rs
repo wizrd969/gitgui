@@ -1073,6 +1073,7 @@ impl Workspace {
                 return;
             }
             Tag | AnnotatedTag => v[1] = id,
+            Merge if subject.is_none() => v[0] = self.repo.merge_source(&id).to_owned(),
             Checkout | Merge | Rebase | Reset | Browse => v[0] = id,
             DeleteBranch => {
                 let Some(full) = subject else {

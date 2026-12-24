@@ -1251,6 +1251,31 @@ impl Repo {
         !self.bare && !self.branch.is_empty() && self.op.is_empty()
     }
 
+    /// A local branch and its upstream at the same commit share one graph label.
+    pub fn commit_refs(&self, id: &str) -> impl Iterator<Item = &Reference> {
+        let refs = self
+            .labels
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.refs[i]);
+        refs.clone().filter(move |r| {
+            r.kind != RefType::Remote
+                || !refs
+                    .clone()
+                    .any(|local| local.kind == RefType::Branch && local.upstream == r.label)
+        })
+    }
+
+    /// Preserve the branch name for a selected tip without guessing between branches.
+    pub fn merge_source<'a>(&'a self, id: &'a str) -> &'a str {
+        let mut branches = self.commit_refs(id).filter(|r| r.kind != RefType::Tag);
+        match (branches.next(), branches.next()) {
+            (Some(branch), None) => &branch.full,
+            _ => id,
+        }
+    }
+
     /// From the checked-out commit through the first merge or root, in graph order.
     pub fn linear_history(&self) -> Vec<&Commit> {
         let mut history = Vec::new();

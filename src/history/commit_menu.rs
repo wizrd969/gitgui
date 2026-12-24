@@ -130,24 +130,7 @@ impl Workspace {
         }
         .to_owned();
         let at_head = c.id == self.repo.head;
-        let refs: Vec<_> = self
-            .repo
-            .labels
-            .get(&c.id)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.repo.refs[i])
-            .collect();
-        let refs: Vec<_> = refs
-            .iter()
-            .filter(|r| {
-                r.kind != RefType::Remote
-                    || !refs
-                        .iter()
-                        .any(|local| local.kind == RefType::Branch && local.upstream == r.label)
-            })
-            .map(|r| (*r).clone())
-            .collect();
+        let refs: Vec<_> = self.repo.commit_refs(&c.id).cloned().collect();
         let history = self.repo.linear_history();
         let depth = self
             .repo

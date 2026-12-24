@@ -623,12 +623,9 @@ impl Workspace {
                     if let Some(source) = resp.dnd_release_payload::<String>() {
                         let target = self
                             .repo
-                            .labels
-                            .get(&c.id)
-                            .into_iter()
-                            .flatten()
-                            .map(|i| &self.repo.refs[*i])
-                            .find(|r| r.kind == RefType::Branch)
+                            .commit_refs(&c.id)
+                            .filter(|r| r.kind == RefType::Branch)
+                            .min_by_key(|r| r.label != self.repo.branch)
                             .map(|r| r.full.clone())
                             .unwrap_or_else(|| c.id.clone());
                         self.dropped_ref(&source, &target);

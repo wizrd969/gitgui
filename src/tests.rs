@@ -6665,12 +6665,21 @@ fn direct_remote_merges_show_both_parents_in_the_graph() {
     let tip = git(root, &["rev-parse", "HEAD"]).unwrap();
     git(root, &["update-ref", "refs/remotes/origin/work", &tip]).unwrap();
     let title = "Merge remote-tracking branch 'origin/work'";
-    for source in ["sidebar", "graph badge", "commit menu", "tracking icon"] {
+    for source in [
+        "sidebar",
+        "graph badge",
+        "graph row",
+        "commit menu",
+        "merge dialog",
+        "tracking icon",
+        "tracking menu",
+    ] {
         git(root, &["reset", "--hard", &base]).unwrap();
         if source == "sidebar" {
             git(root, &["switch", "--detach", &base]).unwrap();
         }
-        if source == "tracking icon" {
+        let paired = matches!(source, "tracking icon" | "tracking menu");
+        if paired {
             git(root, &["branch", "--track", "tracked", "origin/work"]).unwrap();
         }
         let ctx = egui::Context::default();
@@ -6689,14 +6698,24 @@ fn direct_remote_merges_show_both_parents_in_the_graph() {
                 label_position(&view, graph, "origin/work"),
                 main,
             ),
-            "tracking icon" => {
+            "graph row" => drag(
+                &mut app,
+                &ctx,
+                label_position(&view, graph, "Incoming work"),
+                main,
+            ),
+            "tracking icon" | "tracking menu" => {
                 let label = label_rect(&view, graph, "tracked").unwrap();
-                drag(
-                    &mut app,
-                    &ctx,
-                    label.right_center() + egui::vec2(33., 0.),
-                    main,
-                );
+                let icon = label.right_center() + egui::vec2(33., 0.);
+                if source == "tracking menu" {
+                    pointer_click(&mut app, &ctx, icon, egui::PointerButton::Secondary);
+                } else {
+                    drag(&mut app, &ctx, icon, main);
+                }
+            }
+            "merge dialog" => {
+                app.select(&tip);
+                app.form(Action::Merge, None);
             }
             _ => pointer_click(
                 &mut app,
@@ -6705,7 +6724,12 @@ fn direct_remote_merges_show_both_parents_in_the_graph() {
                 egui::PointerButton::Secondary,
             ),
         }
-        click_label(&mut app, &ctx, "Merge origin/work into main");
+        let label = if source == "merge dialog" {
+            "Merge"
+        } else {
+            "Merge origin/work into main"
+        };
+        click_label(&mut app, &ctx, label);
         wait_for_job(&mut app);
         assert!(app.error.is_none(), "{source}: {:?}", app.error);
         let head = git(root, &["rev-parse", "main"]).unwrap();
@@ -6722,10 +6746,60 @@ fn direct_remote_merges_show_both_parents_in_the_graph() {
         );
         assert_eq!(app.repo.graph[row].outgoing.len(), 2);
         label_position(&frame(&mut app, &ctx, vec![]), graph, title);
+        if paired {
+            git(root, &["branch", "-d", "tracked"]).unwrap();
+        }
     }
     git(root, &["reset", "--hard", &base]).unwrap();
     action(root, Action::Merge, &["origin/work"]).unwrap();
     assert_eq!(git(root, &["rev-parse", "HEAD^2"]).unwrap(), tip);
+}
+
+#[test]
+fn local_merge_preserves_the_branch_name_and_explicit_fast_forward() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "one", "Base");
+    let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+    git(root, &["switch", "-c", "topic"]).unwrap();
+    change(root, "notes", "two", "Incoming work");
+    let tip = git(root, &["rev-parse", "HEAD"]).unwrap();
+    git(root, &["switch", "main"]).unwrap();
+    // Both names point at the drop target. The graph displays main first.
+    git(root, &["branch", "backup"]).unwrap();
+    git(root, &["config", "merge.ff", "only"]).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let view = frame(&mut app, &ctx, vec![]);
+    let side = egui::containers::panel::PanelState::load(&ctx, "references".into())
+        .unwrap()
+        .rect;
+    let graph = egui::Rect::from_min_max(side.right_top(), ctx.screen_rect().right_bottom());
+    drag(
+        &mut app,
+        &ctx,
+        label_position(&view, graph, "topic"),
+        label_position(&view, graph, "main"),
+    );
+    click_label(&mut app, &ctx, "Merge topic into main");
+    wait_for_job(&mut app);
+    let head = &app.repo.head;
+    let merged = app.repo.commit(head).unwrap();
+    assert_eq!(app.repo.branch, "main");
+    assert_eq!(git(root, &["rev-parse", "backup"]).unwrap(), base);
+    assert_eq!(merged.subject, "Merge branch 'topic'");
+    assert_eq!(merged.parents, [base.clone(), tip.clone()]);
+    action(root, Action::Merge, &["topic"]).unwrap();
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), *head);
+    git(root, &["reset", "--hard", &base]).unwrap();
+    action(root, Action::Merge, &["topic"]).unwrap();
+    assert_eq!(git(root, &["rev-parse", "HEAD^2"]).unwrap(), tip);
+    git(root, &["reset", "--hard", &base]).unwrap();
+    let mut fast_forward = form(Action::Merge, &["refs/heads/topic"]);
+    fast_forward.mode = 2;
+    fast_forward.run(root).unwrap();
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), tip);
 }
 
 #[test]
@@ -6735,6 +6809,7 @@ fn dropped_branch_merges_into_the_named_target_on_click() {
     init(p);
     change(p, "notes", "one", "First");
     git(p, &["branch", "release"]).unwrap();
+    let release = git(p, &["rev-parse", "release"]).unwrap();
     change(p, "notes", "two", "Second");
     let ctx = egui::Context::default();
     let mut app = Workspace::new(&ctx, Some(p.into()), Some(p.join("frame.png")));
@@ -6748,7 +6823,9 @@ fn dropped_branch_merges_into_the_named_target_on_click() {
     wait_for_job(&mut app);
     assert!(app.dialog.is_none() && app.error.is_none());
     assert_eq!(app.repo.branch, "release");
-    assert_eq!(app.repo.head, source);
+    let merge = app.repo.commit(&app.repo.head).unwrap();
+    assert_eq!(merge.parents, [release, source]);
+    assert_eq!(merge.subject, "Merge branch 'main' into release");
 
     change(p, "release", "release", "Release work");
     git(p, &["switch", "main"]).unwrap();

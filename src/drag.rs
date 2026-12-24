@@ -48,10 +48,12 @@ impl Workspace {
 
     pub fn drop_dialog(&mut self, ui: &mut Ui, d: &mut DropTarget) -> bool {
         if let Some(target) = local(&d.target) {
+            let source = self.repo.merge_source(&d.source);
             if ui
-                .add(Positive.button(format!("Merge {} into {target}", display(&d.source))))
+                .add(Positive.button(format!("Merge {} into {target}", display(source))))
                 .clicked()
             {
+                d.source = source.to_owned();
                 self.choose_drop(d, Action::Merge);
                 return true;
             }
