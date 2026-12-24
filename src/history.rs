@@ -5,7 +5,7 @@ use crate::{
     git::{self, RefType},
     menu,
     paint::*,
-    workspace::{View, Workspace, BRANCH_NAME_FIELD},
+    workspace::{View, Workspace},
 };
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, Frame, Margin, Painter, Pos2, Rect, RichText, Sense,
@@ -227,17 +227,6 @@ impl Workspace {
     }
     fn graph_view(&mut self, ui: &mut Ui) {
         self.history_search(ui);
-        if let Some(error) = self
-            .branch_edit
-            .as_ref()
-            .and_then(|edit| edit.error.as_ref())
-        {
-            Frame::NONE
-                .inner_margin(Margin::symmetric(7, 4))
-                .show(ui, |ui| {
-                    ui.colored_label(RED, error);
-                });
-        }
         self.graph_table(ui);
     }
     fn column_menu(&mut self, ui: &Ui, rect: Rect) {
@@ -280,10 +269,6 @@ impl Workspace {
         line(ui.painter(), hdr.left_bottom(), hdr.right_bottom(), LINE);
         self.column_menu(ui, options_rect);
 
-        if self.branch_edit.is_some() && !self.prefs.show_refs {
-            let (field, _) = frame(ui, vec2(viewport, GRAPH_ROW_PITCH), Sense::hover());
-            self.branch_input(ui, field.shrink2(vec2(7., 2.)));
-        }
         let dw = if self.prefs.show_date { DATE_WIDTH } else { 0. };
         let sw = if self.prefs.sha { 62. } else { 0. };
         let show_message = self.prefs.show_message;
@@ -312,11 +297,7 @@ impl Workspace {
                     let min = (viewport * 0.24).clamp(72., 128.);
                     self.ref_column_width(ui, (viewport * 0.138).clamp(min, 220.))
                 })
-                .max(if self.branch_edit.is_some() {
-                    140.
-                } else {
-                    32.
-                })
+                .max(32.)
                 .min((viewport - graph_min - trailing_min).clamp(0., 300.))
         } else {
             0.
@@ -530,19 +511,11 @@ impl Workspace {
                             }
                         }
                     }
-                    let mut dragged_ref = None;
-                    if refw > 0. && self.branch_edit.is_some() && self.selected == c.id {
-                        let field = Rect::from_min_max(
-                            pos2(r.left() + 7., r.top()),
-                            pos2(r.left() + refw - 4., r.bottom()),
-                        );
-                        if let Some(node) = node {
-                            p.line_segment([field.right_center(), node], Stroke::new(1.4_f32, color));
-                        }
-                        self.branch_input(ui, field);
-                    } else if refw > 0. {
-                        dragged_ref = self.graph_ref_badges(ui, &resp, index, node, refw, color);
-                    }
+                    let dragged_ref = if refw > 0. {
+                        self.graph_ref_badges(ui, &resp, index, node, refw, color)
+                    } else {
+                        None
+                    };
                     if let Some(node) = node {
                         let mut icon = gp.clone();
                         if node != junction {
@@ -852,29 +825,6 @@ impl Workspace {
                 pos2(right, hdr.bottom()),
                 color,
             );
-        }
-    }
-    fn branch_input(&mut self, ui: &mut Ui, rect: Rect) {
-        let edit = self.branch_edit.as_mut().unwrap();
-        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let field = cell.add(
-            TextEdit::singleline(&mut edit.name)
-                .id(BRANCH_NAME_FIELD.into())
-                .hint_text(hint("enter branch name"))
-                .margin(Margin::symmetric(10, 2))
-                .min_size(rect.size())
-                .vertical_align(Align::Center)
-                .background_color(mix(CANVAS, Color32::BLACK, 0.2)),
-        );
-        if field.changed() {
-            edit.error = None;
-        }
-        if field.lost_focus() {
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.submit_branch();
-            } else {
-                self.branch_edit = None;
-            }
         }
     }
 }

@@ -79,17 +79,19 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter_map(move |(i, c)| {
-                let matches =
-                    self.branch_edit.is_some() && c.id == self.selected
-                        || !self.repo.graph[i].hidden
-                            && (term.is_empty()
-                                || c.id.starts_with(term)
-                                || c.subject.to_lowercase().contains(term)
-                                || c.author.to_lowercase().contains(term)
-                                || c.email.to_lowercase().contains(term)
-                                || self.repo.labels.get(&c.id).into_iter().flatten().any(|&r| {
-                                    self.repo.refs[r].label.to_lowercase().contains(term)
-                                }));
+                let matches = !self.repo.graph[i].hidden
+                    && (term.is_empty()
+                        || c.id.starts_with(term)
+                        || c.subject.to_lowercase().contains(term)
+                        || c.author.to_lowercase().contains(term)
+                        || c.email.to_lowercase().contains(term)
+                        || self
+                            .repo
+                            .labels
+                            .get(&c.id)
+                            .into_iter()
+                            .flatten()
+                            .any(|&r| self.repo.refs[r].label.to_lowercase().contains(term)));
                 matches.then_some(i)
             })
     }
@@ -206,7 +208,6 @@ impl Workspace {
                 self.selected = focus.to_owned();
                 self.multi = Some(group);
                 self.selected_file = None;
-                self.branch_edit = None;
                 self.message_edit = None;
                 self.message.clear();
                 self.stats.clear();

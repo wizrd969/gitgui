@@ -202,6 +202,7 @@ pub enum Dialog {
     EditFile(crate::edit::Editor),
     Drop(crate::drag::DropTarget),
     Form(Form),
+    CreateBranch(BranchEdit),
     ChooseBranchToDelete,
     Remote(RemoteForm),
     Prompt(crate::dialogs::prompt::Prompt),
@@ -219,8 +220,10 @@ pub struct Shot {
 }
 pub const BRANCH_NAME_FIELD: &str = "new-branch-name";
 pub struct BranchEdit {
+    pub base: String,
     pub name: String,
     pub error: Option<String>,
+    pub focus: bool,
 }
 struct Job {
     rx: Receiver<Result<(Done, Option<Undo>)>>,
@@ -231,7 +234,6 @@ struct Job {
     undo: Option<bool>,
     output: bool,
     commit: bool,
-    branch_name: Option<String>,
     select_depth: Option<usize>,
     retry_push: Option<Form>,
     form: Option<Form>,
@@ -266,7 +268,6 @@ pub struct Workspace {
     pub view: View,
     inactive_comparisons: HashMap<PathBuf, Comparison>,
     pub dialog: Option<Dialog>,
-    pub branch_edit: Option<BranchEdit>,
     pub message_edit: Option<crate::inspector::MessageEdit>,
     pub ref_menu: Option<crate::ref_menu::RefMenu>,
     pub refs_filter: String,
@@ -379,7 +380,6 @@ impl Workspace {
             view: View::Graph,
             inactive_comparisons: HashMap::new(),
             dialog: None,
-            branch_edit: None,
             message_edit: None,
             ref_menu: None,
             refs_filter: String::new(),
@@ -626,7 +626,6 @@ impl Workspace {
     }
     pub fn select(&mut self, id: &str) {
         self.multi = None;
-        self.branch_edit = None;
         if id != self.selected {
             self.message_edit = None;
         }
@@ -1249,43 +1248,14 @@ impl Workspace {
         if self.repo.commits.is_empty() {
             return Err("Create the first commit before creating a branch.".into());
         }
-        let base = crate::operations::revision(&self.repo.root, revision)?;
-        self.load_through_commit(&base)?;
-        if self.multi.is_some() || self.selected != base || !matches!(self.view, View::Graph) {
-            self.select(&base);
-        }
-        self.edit_branch_name(String::new(), None);
+        // Pin the starting commit without changing the selection behind the dialog.
+        self.dialog = Some(Dialog::CreateBranch(BranchEdit {
+            base: crate::operations::revision(&self.repo.root, revision)?,
+            name: String::new(),
+            error: None,
+            focus: true,
+        }));
         Ok(())
-    }
-    fn edit_branch_name(&mut self, name: String, error: Option<String>) {
-        self.branch_edit = Some(BranchEdit { name, error });
-        self.jump = Some(self.selected.clone());
-        self.scroll_to_wip = false;
-        self.ctx
-            .memory_mut(|m| m.request_focus(BRANCH_NAME_FIELD.into()));
-        self.ctx.request_repaint();
-    }
-    pub fn submit_branch(&mut self) {
-        if self.busy() {
-            return;
-        }
-        let Some(edit) = self.branch_edit.take() else {
-            return;
-        };
-        if edit.name.trim().is_empty() {
-            self.report_error("Create branch", "Enter a branch name.");
-            self.edit_branch_name(edit.name, Some("Enter a branch name.".into()));
-            return;
-        }
-        self.submit(Form {
-            action: Action::Branch,
-            values: [edit.name.clone(), self.selected.clone(), String::new()],
-            flag: !self.repo.bare,
-            mode: 0,
-        });
-        if let Some(job) = &mut self.job {
-            job.branch_name = Some(edit.name);
-        }
     }
     pub fn task<F>(&mut self, operation: impl Into<Operation>, kind: R, output: bool, work: F)
     where
@@ -1372,7 +1342,6 @@ impl Workspace {
             undo: None,
             output,
             commit: false,
-            branch_name: None,
             select_depth: None,
             retry_push: None,
             form: None,
@@ -1642,6 +1611,12 @@ impl Workspace {
                     {
                         self.dialog = None;
                     }
+                    let created_at = match (&j.operation, &self.dialog) {
+                        (Operation::Git(Action::Branch, _), Some(Dialog::CreateBranch(edit))) => {
+                            Some(edit.base.clone())
+                        }
+                        _ => None,
+                    };
                     let cloned = matches!(j.operation, Operation::Git(Action::Clone, _));
                     let entry = LogEntry::new(
                         d.opened.as_deref().unwrap_or(&self.repo.root),
@@ -1717,6 +1692,10 @@ impl Workspace {
                         }
                     } else {
                         self.refresh(true);
+                        if let Some(base) = created_at {
+                            self.dialog = None;
+                            self.follow_commit(&base);
+                        }
                         if let Some(depth) = j.select_depth {
                             self.message_edit = None;
                             if let Some(id) =
@@ -1766,14 +1745,15 @@ impl Workspace {
                         self.prefs.right = true;
                     }
                     let entry = LogEntry::new(&self.repo.root, j.operation.label(), &e, true);
-                    if let Some(name) = j.branch_name {
-                        let detail = &entry.details.text;
-                        self.edit_branch_name(
-                            name,
-                            Some(detail.lines().next().unwrap_or(detail).into()),
-                        );
+                    if let (Operation::Git(Action::Branch, _), Some(Dialog::CreateBranch(edit))) =
+                        (&j.operation, &mut self.dialog)
+                    {
+                        edit.error = Some(entry.details.text.trim().to_owned());
+                        edit.focus = true;
+                        self.record_log(entry);
+                    } else {
+                        self.record_result(j.operation, entry);
                     }
-                    self.record_result(j.operation, entry);
                 }
             }
         }

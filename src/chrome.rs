@@ -578,7 +578,7 @@ impl Workspace {
                             k,
                             caption,
                             if spin.is_some() { 48. } else { action_width },
-                            i == 4 && self.branch_edit.is_some(),
+                            i == 4 && matches!(self.dialog, Some(Dialog::CreateBranch(_))),
                             spin,
                         )
                     })

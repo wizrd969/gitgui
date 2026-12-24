@@ -10,7 +10,7 @@ use crate::{
     git::{self, RecordKind as R},
     operations::{Action, Form, ACTIONS},
     paint::*,
-    workspace::{Dialog, OpenIn, Workspace},
+    workspace::{BranchEdit, Dialog, OpenIn, Workspace, BRANCH_NAME_FIELD},
 };
 use eframe::egui::{
     self, vec2, Align, Color32, Frame, Key, Layout, Margin, RichText, TextEdit, Ui,
@@ -115,6 +115,68 @@ fn form_options(ui: &mut Ui, form: &mut Form) {
         ui.add(checkbox(&mut form.flag, spec.flag));
     }
 }
+impl BranchEdit {
+    fn show(&mut self, ctx: &egui::Context, app: &mut Workspace) -> bool {
+        let busy = app.busy();
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+        modal(ctx, Action::Branch.spec().title, 440., &mut open, |ui| {
+            if busy {
+                ui.disable();
+            }
+            let caption = ui.label(RichText::new("Branch name").font(bold_font(14.)));
+            let input = ui
+                .add(
+                    TextEdit::singleline(&mut self.name)
+                        .id(BRANCH_NAME_FIELD.into())
+                        .hint_text(hint("feature/my-branch"))
+                        .desired_width(f32::INFINITY)
+                        .min_size(vec2(0., 28.))
+                        .vertical_align(Align::Center),
+                )
+                .labelled_by(caption.id);
+            if input.changed() {
+                self.error = None;
+            }
+            let ready = !self.name.trim().is_empty();
+            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if !ui.is_sizing_pass() && (std::mem::take(&mut self.focus) || enter && !ready) {
+                input.request_focus();
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(RED, error);
+            }
+            let mut source = format!("From {}", git::short(&self.base));
+            if let Some(commit) = app.repo.commit(&self.base) {
+                source.push_str(" · ");
+                source.push_str(&commit.subject);
+            }
+            ui.add(egui::Label::new(RichText::new(source).color(MUTED).size(12.)).truncate());
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                let label = if app.repo.bare {
+                    "Create"
+                } else {
+                    "Create and check out"
+                };
+                let button = Positive.button(label).min_size(vec2(72., 28.));
+                submit = ui.add_enabled(ready, button).clicked() || ready && enter;
+                cancel = dialog_button(ui, "Cancel", Neutral);
+            });
+        });
+        if open && !cancel && submit && !busy {
+            app.submit(Form {
+                action: Action::Branch,
+                values: [self.name.trim().into(), self.base.clone(), String::new()],
+                mode: 0,
+                flag: !app.repo.bare,
+            });
+        }
+        // Keep the draft until Git succeeds, so a failed checkout can be retried.
+        busy || open && !cancel
+    }
+}
 impl Workspace {
     fn identity_scope(&mut self, ui: &mut Ui, form: &mut Form) {
         if self.repo.root.as_os_str().is_empty() {
@@ -150,6 +212,7 @@ impl Workspace {
         let mut stay = true;
         match d {
             Dialog::Prompt(prompt) => return prompt.show(ctx, self),
+            Dialog::CreateBranch(ref mut edit) => stay = edit.show(ctx, self),
             Dialog::EditFile(ref mut editor) => stay = self.editor_dialog(ctx, editor),
             Dialog::Drop(ref mut target) => {
                 modal(ctx, "History actions", 510., &mut open, |ui| {

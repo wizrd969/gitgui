@@ -2,7 +2,7 @@ use crate::{
     diff::{self, Side},
     git::Change,
     operations::Action,
-    workspace::{Dialog, OpenIn, View, Workspace, BRANCH_NAME_FIELD},
+    workspace::{Dialog, OpenIn, View, Workspace},
 };
 use eframe::egui::{self, Context, Event, Key, KeyboardShortcut, Modifiers};
 
@@ -273,14 +273,6 @@ impl Workspace {
             || self.logs_open
             || self.busy()
         {
-            return;
-        }
-        if self.dialog.is_none() && self.branch_edit.is_some() {
-            if take(ctx, NONE, Key::Escape)
-                || !ctx.memory(|m| m.has_focus(BRANCH_NAME_FIELD.into()))
-            {
-                self.branch_edit = None;
-            }
             return;
         }
         if self.message_edit.is_some() && self.dialog.is_none() {

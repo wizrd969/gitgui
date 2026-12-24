@@ -6558,7 +6558,6 @@ fn branch_menu_targets_the_named_ref_and_keeps_the_checkout() {
     let branch = label_position(&upstream, toolbar, "Branch");
     click(&mut app, &ctx, branch.x, branch.y);
     assert!(matches!(app.dialog, Some(workspace::Dialog::Prompt(_))));
-    assert!(app.branch_edit.is_none());
     click_label(&mut app, &ctx, "Cancel");
 
     open(&mut app);
@@ -7489,7 +7488,15 @@ fn only_the_tab_bar_plus_adds_repository_tabs() {
 }
 
 #[test]
-fn toolbar_branch_edits_the_graph_row_and_switches_on_enter() {
+fn branch_modal_keeps_the_graph_in_place_and_retries_checkout() {
+    use workspace::Dialog;
+    fn edit(app: &Workspace) -> &workspace::BranchEdit {
+        let Some(Dialog::CreateBranch(edit)) = &app.dialog else {
+            panic!("expected the create branch dialog");
+        };
+        edit
+    }
+
     let tmp = temp();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -7506,50 +7513,61 @@ fn toolbar_branch_edits_the_graph_row_and_switches_on_enter() {
 
     assert!(app.selected.is_empty());
     app.prefs.show_refs = false;
+    let before = frame(&mut app, &ctx, vec![]);
+    let history = egui::Rect::from_min_max(egui::pos2(274., 82.), egui::pos2(940., 800.));
+    let latest = label_position(&before, history, "Latest revision");
     click_label(&mut app, &ctx, "Branch");
     assert_eq!(
-        app.selected, app.repo.head,
+        edit(&app).base,
+        app.repo.head,
         "working tree branches from HEAD"
     );
-    assert!(app.dialog.is_none());
+    assert!(app.selected.is_empty());
     let editing = frame(&mut app, &ctx, vec![]);
-    label_position(&editing, ctx.screen_rect(), "enter branch name");
+    let dialog = ctx.memory(|m| m.area_rect("main-dialog").unwrap());
+    assert!(dialog.center().distance(ctx.screen_rect().center()) < 2.);
+    for label in [
+        "Create branch",
+        "Branch name",
+        "Create and check out",
+        "Cancel",
+    ] {
+        label_position(&editing, dialog, label);
+    }
+    let field = ctx
+        .read_response(workspace::BRANCH_NAME_FIELD.into())
+        .unwrap();
+    assert!(dialog.contains_rect(field.rect) && field.has_focus());
+    assert_eq!(label_position(&editing, history, "Latest revision"), latest);
     assert!(find_label(&editing, ctx.screen_rect(), "BRANCH / TAG").is_none());
     frame(&mut app, &ctx, vec![egui::Event::Text("cancel-me".into())]);
     press(&mut app, &ctx, egui::Key::Escape);
-    assert!(app.branch_edit.is_none());
+    assert!(app.dialog.is_none() && app.selected.is_empty());
     app.prefs.show_refs = true;
     assert!(git(&root, &["show-ref", "--verify", "refs/heads/cancel-me"]).is_err());
 
     app.select(&base);
     click_label(&mut app, &ctx, "Branch");
-    let drawn = frame(&mut app, &ctx, vec![]);
-    let field = label_position(&drawn, egui::Rect::EVERYTHING, "enter branch name");
-    let graph = label_position(&drawn, egui::Rect::EVERYTHING, "GRAPH");
-    let subject = label_position(
-        &drawn,
-        egui::Rect::from_min_max(graph, egui::pos2(900., 700.)),
-        "First revision",
-    );
-    assert!(field.x < graph.x && (field.y - subject.y).abs() < 2.);
+    assert_eq!(edit(&app).base, base);
+    assert!(edit(&app).name.is_empty());
+    press(&mut app, &ctx, egui::Key::Enter);
     assert!(ctx.memory(|m| m.has_focus(workspace::BRANCH_NAME_FIELD.into())));
-    send_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-    assert_eq!(
-        app.branch_edit.as_ref().unwrap().error.as_deref(),
-        Some("Enter a branch name.")
-    );
+    assert!(app.undo.is_empty());
     frame(&mut app, &ctx, vec![egui::Event::Text("main".into())]);
     send_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-    let edit = app.branch_edit.as_ref().unwrap();
-    assert_eq!(edit.name, "main");
-    assert!(edit.error.is_some());
-    assert!(app.dialog.is_none());
+    let failed = frame(&mut app, &ctx, vec![]);
+    assert_eq!(edit(&app).name, "main");
+    let dialog = ctx.memory(|m| m.area_rect("main-dialog").unwrap());
+    label_position(&failed, dialog, edit(&app).error.as_deref().unwrap());
     assert_eq!(app.repo.branch, "main");
 
     frame(&mut app, &ctx, vec![egui::Event::Text("-review".into())]);
+    assert!(edit(&app).error.is_none());
     fs::write(root.join("notes"), "local edit").unwrap();
     send_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-    assert!(app.branch_edit.as_ref().unwrap().error.is_some());
+    frame(&mut app, &ctx, vec![]);
+    assert!(edit(&app).error.is_some());
+    assert_eq!(edit(&app).name, "main-review");
     assert_eq!(git(&root, &["branch", "--show-current"]).unwrap(), "main");
     assert!(git(&root, &["show-ref", "--verify", "refs/heads/main-review"]).is_err());
     assert_eq!(
@@ -7568,8 +7586,104 @@ fn toolbar_branch_edits_the_graph_row_and_switches_on_enter() {
         fs::read_to_string(root.join("draft")).unwrap(),
         "unsaved work"
     );
-    assert!(app.dialog.is_none() && app.branch_edit.is_none());
+    assert!(app.dialog.is_none());
     assert_eq!(app.undo.last().unwrap().title, "Create branch");
+}
+
+#[test]
+fn branch_shortcut_and_context_menu_use_the_same_modal() {
+    use workspace::Dialog;
+    let tmp = temp();
+    let path = tmp.path().join("repo");
+    fs::create_dir(&path).unwrap();
+    let root = path.as_path();
+    init(root);
+    change(root, "notes", "one", "First revision");
+    let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+    git(root, &["branch", "release"]).unwrap();
+    change(root, "notes", "two", "Latest revision");
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    frame(&mut app, &ctx, vec![]);
+    press_with_modifiers(&mut app, &ctx, egui::Key::B, egui::Modifiers::COMMAND);
+    assert!(matches!(app.dialog, Some(Dialog::CreateBranch(_))));
+    click_label(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && app.undo.is_empty());
+
+    press_with_modifiers(&mut app, &ctx, egui::Key::P, egui::Modifiers::COMMAND);
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::Text("Create branch".into())],
+    );
+    press(&mut app, &ctx, egui::Key::Enter);
+    assert!(matches!(app.dialog, Some(Dialog::CreateBranch(_))));
+    let view = frame(&mut app, &ctx, vec![]);
+    let dialog = ctx.memory(|m| m.area_rect("main-dialog").unwrap());
+    let close = view
+        .shapes
+        .iter()
+        .filter_map(|s| lucide_shape(&s.shape, "x"))
+        .map(glyph_center)
+        .find(|at| dialog.contains(*at))
+        .unwrap();
+    click(&mut app, &ctx, close.x, close.y);
+    assert!(app.dialog.is_none() && app.undo.is_empty());
+
+    let side = egui::containers::panel::PanelState::load(&ctx, "references".into())
+        .unwrap()
+        .rect;
+    let release = label_position(&frame(&mut app, &ctx, vec![]), side, "release");
+    pointer_click(&mut app, &ctx, release, egui::PointerButton::Secondary);
+    click_label(&mut app, &ctx, "Create branch here");
+    assert!(matches!(&app.dialog, Some(Dialog::CreateBranch(edit)) if edit.base == base));
+    let dialog = ctx.memory(|m| m.area_rect("main-dialog").unwrap());
+    label_position(
+        &frame(&mut app, &ctx, vec![]),
+        dialog,
+        &format!("From {} · First revision", crate::git::short(&base)),
+    );
+    if let Some(path) = std::env::var_os("GITGUI_CREATE_BRANCH_SCREENSHOT") {
+        let path = PathBuf::from(path);
+        let ctx = egui::Context::default();
+        let mut preview = Workspace::new(&ctx, Some(root.into()), Some(path.clone()));
+        preview.form(Action::Branch, Some(&base));
+        screenshot::render_workspace(&path, &ctx, &mut preview, Default::default()).unwrap();
+    }
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::Text("feature/review".into())],
+    );
+    click_label(&mut app, &ctx, "Create and check out");
+    wait_for_job(&mut app);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.repo.branch, "feature/review");
+    assert_eq!(app.repo.head, base);
+    assert_eq!(app.selected, base);
+}
+
+#[test]
+fn branch_modal_creates_without_checkout_in_a_bare_repository() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "one", "Initial commit");
+    git(root, &["clone", "--bare", ".", "bare.git"]).unwrap();
+    let bare = root.join("bare.git");
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(bare.clone()), Some(root.join("frame.png")));
+    app.form(Action::Branch, None);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![egui::Event::Text("review".into())]);
+    click_label(&mut app, &ctx, "Create");
+    wait_for_job(&mut app);
+    assert!(app.dialog.is_none());
+    assert_eq!(git(&bare, &["branch", "--show-current"]).unwrap(), "main");
+    assert_eq!(
+        git(&bare, &["rev-parse", "refs/heads/review"]).unwrap(),
+        app.repo.head
+    );
 }
 
 #[test]
