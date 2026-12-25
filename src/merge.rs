@@ -498,22 +498,30 @@ impl Workspace {
         glyph(
             &p,
             pos2(heading.left() + 8., heading.center().y),
-            if folded { "right" } else { "chev" },
+            if folded {
+                "section-right"
+            } else {
+                "section-chev"
+            },
             12.,
             TEXT,
         );
-        let caption = format!("{name} ({})", paths.len());
-        text(
-            &p,
+        let mut caption =
+            egui::text::LayoutJob::simple_singleline(name.into(), section_font(13.5), TEXT);
+        caption.append(
+            &format!(" ({})", paths.len()),
+            0.,
+            egui::TextFormat::simple(font(13.5), TEXT),
+        );
+        let caption = p.layout_job(caption);
+        let bounds = Align2::LEFT_CENTER.anchor_size(
             pos2(heading.left() + 18., heading.center().y),
-            Align2::LEFT_CENTER,
-            &caption,
-            13.5,
-            TEXT,
+            caption.size(),
         );
         toggle.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, &caption)
+            egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, true, caption.text())
         });
+        p.galley(bounds.min, caption, TEXT);
         if mark
             && ui
                 .put(

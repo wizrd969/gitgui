@@ -167,8 +167,12 @@ impl Workspace {
                         ui.spacing_mut().item_spacing = vec2(4., 5.);
                         ui.horizontal(|ui| {
                             let (r, _) = frame(ui, vec2(17., 24.), Sense::hover());
-                            glyph(ui.painter(), r.center(), "commit", 16., BRIGHT);
-                            ui.label(RichText::new("Commit").color(BRIGHT).size(14.));
+                            glyph(ui.painter(), r.center(), "section-commit", 16., BRIGHT);
+                            ui.label(
+                                RichText::new("Commit")
+                                    .color(BRIGHT)
+                                    .font(section_font(14.)),
+                            );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 self.commit_options(ui);
                             });
@@ -358,28 +362,41 @@ impl Workspace {
         let body_height = (height - field.total_margin().sum().y - title_height).max(0.);
         let inputs = field.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let max = ui.available_width();
+            let counter = |ui: &Ui, value: &str| {
+                let remaining = 72 - value.chars().count() as i64;
+                let ink = if remaining < 0 { WARNING } else { DIM };
+                let label = ui
+                    .painter()
+                    .layout_no_wrap(remaining.to_string(), font(14.), ink);
+                (label, ink)
+            };
+            let (mut count, mut ink) = counter(ui, summary);
+            // TextEdit's response excludes its margins. Keep the count in the right margin.
+            let padding = 7.;
+            let gap = 8.;
+            let right = ui.available_rect_before_wrap().right() - padding;
+            let margin = (count.size().x + gap + padding).ceil().max(37.);
             let title = ui.add_sized(
-                [max, title_height],
+                [ui.available_width(), title_height],
                 TextEdit::singleline(summary)
                     .id(egui::Id::new(ids[0]))
                     .font(font(15.))
                     .frame(false)
                     .hint_text(hint("Commit summary"))
                     .margin(Margin {
-                        right: 37,
+                        right: margin as i8,
                         ..Margin::symmetric(7, 5)
                     }),
             );
-            let remaining = 72 - summary.chars().count() as i64;
-            text(
-                ui.painter(),
-                title.rect.right_center() - vec2(7., 0.),
-                Align2::RIGHT_CENTER,
-                &remaining.to_string(),
-                14.,
-                if remaining < 0 { WARNING } else { DIM },
-            );
+            if title.changed() {
+                (count, ink) = counter(ui, summary);
+                if count.size().x + gap + padding > margin {
+                    ui.ctx().request_discard("Commit counter needs more space");
+                }
+            }
+            let anchor = pos2(right, title.rect.center().y);
+            let pos = Align2::RIGHT_CENTER.anchor_size(anchor, count.size()).min;
+            ui.painter().galley(pos, count, ink);
             scroll::vertical(ui, "commit-description-scroll")
                 .max_height(body_height)
                 .min_scrolled_height(0.)
@@ -462,11 +479,15 @@ impl Workspace {
             (indicator == Indicator::FileGroups && elapsed >= 1.).then_some(elapsed - 1.)
         });
         let reserved = if spinner.is_some() { 22. } else { 0. };
-        let count = p.layout_no_wrap(format!("({})", files.len()), bold_font(12.), ACCENT);
+        let count = p.layout_no_wrap(format!("({})", files.len()), font(12.), ACCENT);
         let mut title_area = heading;
         title_area.min.x = content.left();
         title_area.max.x -= count.size().x + 4. + reserved;
-        let icon = if staged { "staged-changes" } else { "changes" };
+        let icon = if staged {
+            "section-staged-changes"
+        } else {
+            "section-changes"
+        };
         let title = section_title(&p, title_area, !closed, icon, name);
         let count_rect =
             Align2::LEFT_CENTER.anchor_size(title.right_center() + vec2(4., 0.), count.size());

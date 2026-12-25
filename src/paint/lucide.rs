@@ -80,6 +80,18 @@ pub(crate) fn glyph_char(name: &str) -> char {
         "loader-circle" => '\u{e036}',
         "info" => '\u{e037}',
         "loader-circle-thin" => '\u{e038}',
+        // Section headers use 2.25-unit strokes on the same 24-unit icon grid.
+        "section-computer" => '\u{e03c}',
+        "section-remote" => '\u{e03d}',
+        "section-tag" => '\u{e03e}',
+        "section-stash" => '\u{e03f}',
+        "section-worktree" => '\u{e040}',
+        "section-module" => '\u{e041}',
+        "section-changes" => '\u{e042}',
+        "section-staged-changes" => '\u{e043}',
+        "section-chev" => '\u{e044}',
+        "section-right" => '\u{e045}',
+        "section-commit" => '\u{e046}',
         _ => unreachable!("unknown UI icon {name}"),
     }
 }
@@ -109,6 +121,17 @@ mod tests {
             ("check", "check"),
             ("up", "arrow-up"),
             ("down", "arrow-down"),
+            ("section-computer", "laptop.medium"),
+            ("section-remote", "cloud.medium"),
+            ("section-tag", "tag.medium"),
+            ("section-stash", "hard-drive-download.medium"),
+            ("section-worktree", "folders.medium"),
+            ("section-module", "package.medium"),
+            ("section-changes", "file-text.medium"),
+            ("section-staged-changes", "file-check.medium"),
+            ("section-chev", "chevron-down.medium"),
+            ("section-right", "chevron-right.medium"),
+            ("section-commit", "git-commit-horizontal.medium"),
         ] {
             let id = font.glyph_index(glyph_char(symbol)).unwrap();
             assert_eq!(font.glyph_name(id), Some(source));

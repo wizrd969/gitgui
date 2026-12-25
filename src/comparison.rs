@@ -260,7 +260,9 @@ impl Comparison {
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new("Changed files").strong().color(BRIGHT),
+                                            RichText::new("Changed files")
+                                                .font(section_font(13.))
+                                                .color(BRIGHT),
                                         )
                                         .truncate(),
                                     );

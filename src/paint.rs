@@ -58,8 +58,12 @@ pub fn highlighted_ref_fill(color: C) -> C {
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
+const SEMIBOLD: &str = "Open Sans SemiBold";
 const BOLD: &str = "Open Sans Bold";
 pub const MONO_BOLD: &str = "Monospace Bold";
+pub fn section_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
 pub fn bold_font(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(BOLD.into()))
 }
@@ -240,12 +244,18 @@ impl ButtonRole {
         } else {
             0.75
         };
-        let mut painter = ui.painter_at(response.rect);
-        if !response.enabled() && painter.is_visible() {
-            // egui normally tints disabled widgets, including their white lettering.
-            painter.set_fade_to_color(None);
+        let painter = ui.painter_at(response.rect);
+        // Only the fill has its own disabled opacity. Keep egui's tint on the content.
+        let mut background = painter.clone();
+        if !response.enabled() && background.is_visible() {
+            background.set_fade_to_color(None);
         }
-        painter.rect_filled(response.rect, 2., self.color().gamma_multiply(opacity));
+        // Keep the original role colors for notification badges.
+        let fill = match self {
+            Positive | Negative => mix(self.color(), Neutral.color(), 0.30),
+            _ => self.color(),
+        };
+        background.rect_filled(response.rect, 2., fill.gamma_multiply(opacity));
         if matches!(self, Toggle(true)) {
             selection_line(&painter, response.rect);
         }
@@ -440,19 +450,8 @@ pub fn toolbar_button(
     }
     let highlighted = active || res.hovered();
     let ink = if highlighted { BRIGHT } else { TEXT };
-    let (center, size) = if width < 48. {
-        (r.center(), 16.)
-    } else {
-        text(
-            ui.painter(),
-            pos2(r.center().x, r.top() + 11.),
-            Align2::CENTER_CENTER,
-            caption,
-            11.,
-            if highlighted { TEXT } else { MUTED },
-        );
-        (pos2(r.center().x, r.top() + 31.), 18.5)
-    };
+    let center = r.center();
+    let size = if width < 48. { 16. } else { 18.5 };
     if let Some(elapsed) = spin {
         crate::activity::loading::notch(ui.painter(), center, size, ink, elapsed);
         res.widget_info(|| {
@@ -492,6 +491,12 @@ pub fn configure(ctx: &egui::Context) {
             Proportional,
             "Open Sans",
             include_bytes!("../resources/open-sans/OpenSans-Regular.ttf").as_slice(),
+        ),
+        (
+            Name(SEMIBOLD.into()),
+            Proportional,
+            SEMIBOLD,
+            include_bytes!("../resources/open-sans/OpenSans-SemiBold.ttf").as_slice(),
         ),
         (
             Name(BOLD.into()),

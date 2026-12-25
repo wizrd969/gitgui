@@ -44,8 +44,15 @@ fn flat_buttons_keep_content_legible_and_mark_the_selected_mode() {
                 });
             });
             let shapes = || out.shapes.iter().map(|s| &s.shape);
+            let foreground = |color| {
+                if enabled {
+                    color
+                } else {
+                    egui::ecolor::tint_color_towards(color, ctx.style().visuals.fade_out_to_color())
+                }
+            };
             let underline = shapes().any(
-                |s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == paint::ACCENT),
+                |s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == foreground(paint::ACCENT)),
             );
             assert_eq!(underline, matches!(role, Toggle(true)));
             let fill = shapes()
@@ -54,16 +61,30 @@ fn flat_buttons_keep_content_legible_and_mark_the_selected_mode() {
                     _ => None,
                 })
                 .unwrap();
-            assert!(shapes()
-                .filter_map(|s| lucide_shape(s, "commit"))
-                .any(|t| t.fallback_color == Color32::WHITE));
-            assert!(shapes().any(
-                |s| matches!(s, Shape::Text(t) if t.galley.text() == "Action"
-                && t.fallback_color == Color32::WHITE
-                && t.galley.job.sections.iter().all(|section|
-                    section.format.color == Color32::WHITE
-                    && section.format.font_id.family == egui::FontFamily::Proportional))
-            ));
+            let ink = foreground(Color32::WHITE);
+            assert_eq!(ink == Color32::WHITE, enabled);
+            let icon = shapes().find_map(|s| lucide_shape(s, "commit")).unwrap();
+            let label = shapes()
+                .find_map(|s| match s {
+                    Shape::Text(t) if t.galley.text() == "Action" => Some(t),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(label
+                .galley
+                .job
+                .sections
+                .iter()
+                .all(|section| section.format.font_id.family == egui::FontFamily::Proportional));
+            for content in [icon, label] {
+                assert_eq!(content.fallback_color, ink);
+                assert!(content
+                    .galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.visuals.mesh.vertices)
+                    .all(|v| v.color == ink));
+            }
             (rect.center(), fill)
         };
         let (at, normal) = draw(true, Event::PointerGone);
@@ -347,6 +368,9 @@ fn interface_uses_open_sans_and_code_stays_monospaced() {
             let fonts = fonts.lock();
             let definitions = fonts.fonts.definitions();
             assert_eq!(definitions.families[&ui.family][0], "Open Sans");
+            let section = &definitions.families[&paint::section_font(12.).family][0];
+            let face = ttf_parser::Face::parse(&definitions.font_data[section].font, 0).unwrap();
+            assert_eq!(face.weight().to_number(), 600);
             assert_eq!(
                 definitions.families[&paint::bold_font(13.).family][0],
                 "Open Sans Bold"
@@ -428,6 +452,73 @@ fn graph_pages_follow_the_scroll_and_keep_the_original_revision_order() {
         );
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn switching_tabs_fetches_the_selected_repository_on_every_visit() {
+    use std::time::{Duration, Instant};
+    use workspace::OpenIn;
+    let tmp = temp();
+    let [upstream, one, two] =
+        ["upstream", "first-repo", "second-repo"].map(|p| tmp.path().join(p));
+    fs::create_dir(&upstream).unwrap();
+    init(&upstream);
+    change(&upstream, "file", "one", "first");
+    for name in ["first-repo", "second-repo"] {
+        git(tmp.path(), &["clone", "upstream", name]).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(one.clone()), Some(tmp.path().join("frame.png")));
+    let head = app.repo.head.clone();
+    app.draft.title = "unfinished".into();
+    app.open(&two, OpenIn::NewTab);
+    app.shot = None; // Use normal background jobs with the isolated preview store.
+    fs::write(one.join("file"), "local edit").unwrap();
+
+    let wait_for_graph = |app: &mut Workspace, root: &Path| {
+        let tip = git(&upstream, &["rev-parse", "main"]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app
+            .repo
+            .refs
+            .iter()
+            .any(|r| r.label == "origin/main" && r.id == tip)
+        {
+            assert!(!app.busy());
+            assert!(
+                Instant::now() < deadline,
+                "Missing remote update in {root:?}"
+            );
+            app.poll_jobs();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.repo.root, root.canonicalize().unwrap());
+        assert_eq!(app.repo.head, head);
+        assert!(app.repo.commit(&tip).is_some());
+    };
+    change(&upstream, "file", "two", "second");
+    click_label(&mut app, &ctx, "first-repo");
+    wait_for_graph(&mut app, &one);
+    assert_eq!(git(&two, &["rev-parse", "origin/main"]).unwrap(), head);
+    change(&upstream, "file", "three", "third");
+    press_with_modifiers(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::CTRL);
+    wait_for_graph(&mut app, &two);
+
+    // Switch away and back before the UI consumes the previous fetch result.
+    app.open(&one, OpenIn::CurrentTab);
+    let third = git(&upstream, &["rev-parse", "main"]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while git(&one, &["rev-parse", "origin/main"]).unwrap() != third {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    change(&upstream, "file", "four", "fourth");
+    app.open(&two, OpenIn::CurrentTab);
+    app.open(&one, OpenIn::CurrentTab);
+    wait_for_graph(&mut app, &one);
+    assert_eq!(fs::read(one.join("file")).unwrap(), b"local edit");
+    assert_eq!(app.draft.title, "unfinished");
+    assert!(app.dialog.is_none() && app.error.is_none());
 }
 
 #[test]
@@ -708,7 +799,7 @@ fn first_push_uses_the_push_url_for_pull_and_publishes_the_named_branch() {
         Some(local.clone()),
         Some(tmp.path().join("frame.png")),
     );
-    click_label(&mut app, &ctx, "Push");
+    click_toolbar(&mut app, &ctx, "push");
     click_label(&mut app, &ctx, "Yes");
     assert!(matches!(&app.dialog, Some(workspace::Dialog::Remote(f))
         if f.push_after && f.target.values == ["origin", "main", "refs/heads/main"]));
@@ -909,7 +1000,7 @@ fn add_remote_from_sidebar_pulls_and_pushes_to_separate_repositories() {
         push
     );
 
-    click_label(&mut app, &ctx, "Pull");
+    click_toolbar(&mut app, &ctx, "pull");
     wait_for_job(&mut app);
     assert_eq!(
         fs::read_to_string(local.join("notes")).unwrap(),
@@ -2015,6 +2106,52 @@ fn working_row_follows_uncommitted_files() {
 }
 
 #[test]
+fn sidebar_branch_click_reveals_changes_only_for_the_current_branch() {
+    let tmp = temp();
+    let root = tmp.path();
+    init(root);
+    change(root, "notes", "one", "Initial revision");
+    git(root, &["branch", "topic"]).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.);
+    let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
+    let first = frame(&mut app, &ctx, vec![]);
+    let side = egui::containers::panel::PanelState::load(&ctx, "references".into())
+        .unwrap()
+        .rect;
+    let main = label_position(&first, side, "main");
+    let topic = label_position(&first, side, "topic");
+
+    fs::write(root.join("notes"), "two").unwrap();
+    app.refresh(true);
+    pointer_click(&mut app, &ctx, main, egui::PointerButton::Primary);
+    assert!(app.selected.is_empty());
+    let shown = frame(&mut app, &ctx, vec![]);
+    let row = label_position(&shown, ctx.screen_rect(), "// Uncommited changes");
+    let selection = ctx.style().visuals.selection.bg_fill;
+    assert!(shown.shapes.iter().any(|s| {
+        matches!(&s.shape, egui::Shape::Rect(r) if r.rect.contains(row) && r.fill == selection)
+    }));
+
+    // Both branches point at the same commit, but only main owns the working changes.
+    pointer_click(&mut app, &ctx, topic, egui::PointerButton::Primary);
+    assert_eq!(app.selected, app.repo.head);
+    assert_eq!(app.repo.branch, "main");
+    git(root, &["add", "notes"]).unwrap();
+    app.refresh(true);
+    app.search = Some("Initial revision".into());
+    pointer_click(&mut app, &ctx, main, egui::PointerButton::Primary);
+    assert!(app.selected.is_empty() && app.working_row_visible());
+
+    git(root, &["commit", "-m", "Second revision"]).unwrap();
+    app.refresh(true);
+    pointer_click(&mut app, &ctx, topic, egui::PointerButton::Primary);
+    assert_ne!(app.selected, app.repo.head);
+    pointer_click(&mut app, &ctx, main, egui::PointerButton::Primary);
+    assert_eq!(app.selected, app.repo.head);
+}
+
+#[test]
 fn discard_all_checks_the_confirmation_and_restores_only_shown_changes() {
     use file_list::FileStatus;
     let tmp = temp();
@@ -2870,6 +3007,32 @@ fn click_label(app: &mut Workspace, ctx: &egui::Context, label: &str) {
     click(app, ctx, pos.x, pos.y);
 }
 
+fn toolbar_icon(output: &egui::FullOutput, toolbar: egui::Rect, name: &str) -> egui::Pos2 {
+    // Branch is drawn with three nodes. The other actions use the icon font.
+    let mut bounds = egui::Rect::NOTHING;
+    for shape in &output.shapes {
+        let point = match &shape.shape {
+            egui::Shape::Circle(c) if name == "branch" => Some(c.center),
+            _ if name == "branch" => None,
+            shape => lucide_shape(shape, name).map(glyph_center),
+        };
+        if let Some(at) = point.filter(|at| toolbar.contains(*at)) {
+            bounds.extend_with(at);
+        }
+    }
+    assert!(bounds.is_finite(), "missing toolbar icon {name}");
+    bounds.center()
+}
+
+fn click_toolbar(app: &mut Workspace, ctx: &egui::Context, name: &str) {
+    let output = frame(app, ctx, vec![]);
+    let toolbar = egui::containers::panel::PanelState::load(ctx, "toolbar".into())
+        .unwrap()
+        .rect;
+    let pos = toolbar_icon(&output, toolbar, name);
+    click(app, ctx, pos.x, pos.y);
+}
+
 fn folder_arrow(output: &egui::FullOutput, header: &str) -> Option<egui::Pos2> {
     let title = label_position(output, egui::Rect::EVERYTHING, header);
     output
@@ -2899,6 +3062,39 @@ fn check_file_mode_alignment(output: &egui::FullOutput, panel: egui::Rect) {
         (tree.x - path.x - 58.).abs() < 3. && (tree.y - path.y).abs() <= 1.,
         "{path:?} {tree:?}"
     );
+}
+
+#[test]
+fn toolbar_shows_centered_icons_without_captions() {
+    let tmp = temp();
+    init(tmp.path());
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(
+        &ctx,
+        Some(tmp.path().into()),
+        Some(tmp.path().join("frame.png")),
+    );
+    for width in [1251., 640.] {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 600.),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.tick(ctx));
+        let toolbar = egui::containers::panel::PanelState::load(&ctx, "toolbar".into())
+            .unwrap()
+            .rect;
+        for label in ["Undo", "Redo", "Pull", "Push", "Branch", "Stash", "Pop"] {
+            assert!(find_label(&output, toolbar, label).is_none());
+            let at = toolbar_icon(&output, toolbar, &label.to_lowercase());
+            assert!(
+                (at.y - toolbar.center().y).abs() <= 1.5,
+                "{label} at {at:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2942,11 +3138,16 @@ fn loaders_animate_at_the_action_and_clear_on_success_or_failure() {
         let full_size = screenshot::WINDOW_SIZE.into();
         draw(2., full_size);
         let start = draw(2.1, full_size);
-        let caption_at = label_position(&start, ctx.screen_rect(), caption);
         let center = if action == Action::Fetch {
-            assert!(caption_at.y < 82.);
-            caption_at + egui::vec2(0., 20.)
+            let toolbar = egui::containers::panel::PanelState::load(&ctx, "toolbar".into())
+                .unwrap()
+                .rect;
+            assert!(find_label(&start, toolbar, caption).is_none());
+            let center = toolbar_icon(&start, toolbar, "loader-circle");
+            assert!((center.y - toolbar.center().y).abs() <= 1.);
+            center
         } else {
+            let caption_at = label_position(&start, ctx.screen_rect(), caption);
             assert!((caption_at.x - ctx.screen_rect().center().x).abs() < 2.);
             let backdrop = start
                 .shapes
@@ -2983,7 +3184,9 @@ fn loaders_animate_at_the_action_and_clear_on_success_or_failure() {
         if action == Action::Fetch {
             let compact = draw(2.4, egui::vec2(640., 520.));
             let toolbar = egui::Rect::from_min_max(egui::pos2(0., 34.), egui::pos2(640., 82.));
-            assert!(find_label(&compact, toolbar, "Fetch").is_some());
+            let spinner = toolbar_icon(&compact, toolbar, "loader-circle");
+            assert!((spinner.y - toolbar.center().y).abs() <= 1.);
+            assert!(find_label(&compact, toolbar, "Fetch").is_none());
             assert!(find_label(&compact, toolbar, "Push").is_none());
         }
         let result = if action == Action::Fetch {
@@ -3257,6 +3460,90 @@ fn inspector_sections_keep_their_height_when_dragged_or_filled() {
     let top = file_list_top(&mut app);
     app.message = "A long commit message\n".repeat(80);
     assert!((file_list_top(&mut app) - top).abs() < 0.5);
+}
+
+#[test]
+fn commit_summary_scrolls_clear_of_the_character_count() {
+    let tmp = temp();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    init(&root);
+    change(&root, "notes", "one", "agents");
+    fs::write(root.join("notes"), "two").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(root), Some(tmp.path().join("frame.png")));
+    let check = |out: &egui::FullOutput, id: &str, count: &str| {
+        let row = ctx.read_response(egui::Id::new(id)).unwrap().rect;
+        let label = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == count && row.contains(t.pos) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let ink = if count.starts_with('-') {
+            paint::WARNING
+        } else {
+            paint::DIM
+        };
+        assert_eq!(label.fallback_color, ink);
+        let counter = label.visual_bounding_rect();
+        let input = out.platform_output.ime.as_ref().unwrap();
+        assert!(
+            input.rect.right() + 5. <= counter.left(),
+            "{input:?} {counter:?}"
+        );
+        assert!(input.cursor_rect.right() + 5. <= counter.left());
+        assert!(counter.right() <= row.right() - 5.);
+    };
+
+    app.prefs.right_width = Some(488.);
+    app.focus_message = true;
+    frame(&mut app, &ctx, vec![]);
+    let summary = "вфы".repeat(15);
+    let typed = frame(&mut app, &ctx, vec![egui::Event::Text(summary.clone())]);
+    if let Some(path) = std::env::var_os("GITGUI_COMMIT_SUMMARY_SCREENSHOT") {
+        let ctx = egui::Context::default();
+        let mut preview =
+            Workspace::new(&ctx, Some(app.repo.root.clone()), Some(path.clone().into()));
+        preview.prefs.right_width = Some(488.);
+        preview.focus_message = true;
+        screenshot::render_with_events(
+            Path::new(&path),
+            &ctx,
+            &mut preview,
+            Default::default(),
+            |n| {
+                if n == 115 {
+                    vec![egui::Event::Text(summary.clone())]
+                } else {
+                    vec![]
+                }
+            },
+        )
+        .unwrap();
+    }
+    check(&typed, "commit-summary", "27");
+    let pasted = frame(&mut app, &ctx, vec![egui::Event::Paste("я".repeat(2000))]);
+    check(&pasted, "commit-summary", "-1973");
+    assert_eq!(app.draft.title.chars().count(), 2045);
+
+    let tip = app.repo.head.clone();
+    app.select(&tip);
+    app.edit_commit(&tip, rebase::CommitAction::Reword);
+    let edited = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720., 560.),
+            )),
+            events: vec![egui::Event::Text("ш".repeat(66))],
+            ..Default::default()
+        },
+        |ctx| app.tick(ctx),
+    );
+    check(&edited, "edit-commit-message", "0");
 }
 
 #[test]
@@ -4049,13 +4336,18 @@ fn hovering_actions_and_rows_uses_the_pointing_hand() {
     )
     .is_none());
     click(&mut app, &ctx, avatar.x, avatar.y);
+    let toolbar = egui::containers::panel::PanelState::load(&ctx, "toolbar".into())
+        .unwrap()
+        .rect;
+    for (icon, expected) in [("branch", PointingHand), ("redo", Default)] {
+        let pos = toolbar_icon(&output, toolbar, icon);
+        assert_eq!(hover(&mut app, pos), expected, "{icon}");
+    }
     for (label, expected) in [
-        ("Branch", PointingHand),
         ("First revision", PointingHand),
         ("notes.txt", PointingHand),
         ("LOCAL", PointingHand),
         ("TAGS", PointingHand),
-        ("Redo", Default),
         (sidebar::FILTER_HINT, Text),
     ] {
         let pos = label_position(&output, egui::Rect::EVERYTHING, label);
@@ -6323,7 +6615,7 @@ fn local_branch_deletion_confirms_the_selected_name_and_tip() {
     let dialog = ctx.memory(|m| m.area_rect("main-dialog").unwrap());
     assert!(dialog.center().distance(ctx.screen_rect().center()) <= 1.);
     assert!(!dialog.intersects(toolbar));
-    label_position(&modal, toolbar, "Push");
+    toolbar_icon(&modal, toolbar, "push");
     for text in [
         "This is a destructive operation, are you sure you want to delete \"topic/review\"?",
         "Delete",
@@ -6555,7 +6847,7 @@ fn branch_menu_targets_the_named_ref_and_keeps_the_checkout() {
     let toolbar = egui::containers::panel::PanelState::load(&ctx, "toolbar".into())
         .unwrap()
         .rect;
-    let branch = label_position(&upstream, toolbar, "Branch");
+    let branch = toolbar_icon(&upstream, toolbar, "branch");
     click(&mut app, &ctx, branch.x, branch.y);
     assert!(matches!(app.dialog, Some(workspace::Dialog::Prompt(_))));
     click_label(&mut app, &ctx, "Cancel");
@@ -7516,7 +7808,7 @@ fn branch_modal_keeps_the_graph_in_place_and_retries_checkout() {
     let before = frame(&mut app, &ctx, vec![]);
     let history = egui::Rect::from_min_max(egui::pos2(274., 82.), egui::pos2(940., 800.));
     let latest = label_position(&before, history, "Latest revision");
-    click_label(&mut app, &ctx, "Branch");
+    click_toolbar(&mut app, &ctx, "branch");
     assert_eq!(
         edit(&app).base,
         app.repo.head,
@@ -7547,7 +7839,7 @@ fn branch_modal_keeps_the_graph_in_place_and_retries_checkout() {
     assert!(git(&root, &["show-ref", "--verify", "refs/heads/cancel-me"]).is_err());
 
     app.select(&base);
-    click_label(&mut app, &ctx, "Branch");
+    click_toolbar(&mut app, &ctx, "branch");
     assert_eq!(edit(&app).base, base);
     assert!(edit(&app).name.is_empty());
     press(&mut app, &ctx, egui::Key::Enter);
@@ -8420,7 +8712,7 @@ fn stash_questions_depend_on_local_changes_and_keep_the_selected_stash() {
     let heading = label_rect(&view, egui::Rect::EVERYTHING, "Commit").unwrap();
     click(&mut app, &ctx, heading.right() + 25., heading.center().y);
     assert!(app.dialog.is_none() && !app.busy(), "former Stash button");
-    click_label(&mut app, &ctx, "Stash");
+    click_toolbar(&mut app, &ctx, "stash");
     wait_for_job(&mut app);
     assert_eq!(app.repo.stashes.len(), 1);
 

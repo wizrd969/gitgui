@@ -539,12 +539,7 @@ impl Workspace {
                 _ => None,
             };
             let action_width = if width < 700. { 26. } else { 48. };
-            let caption_space = if active_button.is_some() {
-                48. - action_width
-            } else {
-                0.
-            };
-            let group_width = labels.len() as f32 * action_width + caption_space + 2. * 7. + 14.;
+            let group_width = labels.len() as f32 * action_width + 2. * 7. + 14.;
             ui.add_space(((width - group_width) / 2.).max(4.));
             for (i, (k, caption)) in labels.into_iter().enumerate() {
                 if matches!(i, 2 | 4) {
@@ -577,7 +572,7 @@ impl Workspace {
                             ui,
                             k,
                             caption,
-                            if spin.is_some() { 48. } else { action_width },
+                            action_width,
                             i == 4 && matches!(self.dialog, Some(Dialog::CreateBranch(_))),
                             spin,
                         )
@@ -599,7 +594,10 @@ impl Workspace {
                     5 => "Stash working changes".into(),
                     _ => "Apply and remove the latest stash".into(),
                 };
-                if b.on_hover_text(tip).clicked() {
+                if b.on_hover_text(tip)
+                    .on_disabled_hover_text(caption)
+                    .clicked()
+                {
                     match i {
                         0 => self.undo_redo(false),
                         1 => self.undo_redo(true),

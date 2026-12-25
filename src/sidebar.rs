@@ -34,13 +34,20 @@ pub(super) fn section_title(
     glyph(
         p,
         left + vec2(STATUS_X, 0.),
-        if expanded { "chev" } else { "right" },
+        if expanded {
+            "section-chev"
+        } else {
+            "section-right"
+        },
         18.,
         DIM,
     );
     glyph(p, left + vec2(ICON_X, 0.), icon, 15., MUTED);
-    let mut title =
-        egui::text::LayoutJob::simple_singleline(name.to_ascii_uppercase(), bold_font(12.), MUTED);
+    let mut title = egui::text::LayoutJob::simple_singleline(
+        name.to_ascii_uppercase(),
+        section_font(12.),
+        MUTED,
+    );
     title.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - LABEL_X).max(0.));
     let title = p.layout_job(title);
     let bounds = Align2::LEFT_CENTER.anchor_size(left + vec2(LABEL_X, 0.), title.size());
@@ -94,12 +101,12 @@ pub fn default_sections() -> Vec<SectionPane> {
 impl Section {
     fn spec(self) -> (&'static str, &'static str, Action) {
         match self {
-            Self::Local => ("Local", "computer", Action::Branch),
-            Self::Remote => ("Remote", "remote", Action::AddRemote),
-            Self::Tags => ("Tags", "tag", Action::Tag),
-            Self::Stashes => ("Stashes", "stash", Action::Stash),
-            Self::Worktrees => ("Worktrees", "worktree", Action::Worktree),
-            Self::Submodules => ("Submodules", "module", Action::Submodule),
+            Self::Local => ("Local", "section-computer", Action::Branch),
+            Self::Remote => ("Remote", "section-remote", Action::AddRemote),
+            Self::Tags => ("Tags", "section-tag", Action::Tag),
+            Self::Stashes => ("Stashes", "section-stash", Action::Stash),
+            Self::Worktrees => ("Worktrees", "section-worktree", Action::Worktree),
+            Self::Submodules => ("Submodules", "section-module", Action::Submodule),
         }
     }
 
@@ -608,7 +615,7 @@ impl Workspace {
             pos2(count_x, r.center().y),
             Align2::RIGHT_CENTER,
             n.to_string(),
-            bold_font(12.),
+            font(12.),
             ACCENT,
         );
         if show_add {
@@ -767,7 +774,14 @@ impl Workspace {
             if hidden {
                 self.toggle_graph_visibility(&r.full);
             }
-            self.follow_commit(&r.id);
+            if active && !self.repo.changes.is_empty() {
+                if !self.working_row_visible() {
+                    self.search = None;
+                }
+                self.select_default();
+            } else {
+                self.follow_commit(&r.id);
+            }
         }
     }
 

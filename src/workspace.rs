@@ -247,8 +247,8 @@ enum RepoUpdate {
 const AUTO_FETCH_INTERVAL: Duration = Duration::from_secs(60);
 
 struct AutoFetch {
-    root: PathBuf,
     result: Arc<OnceLock<Result<String>>>,
+    queued: usize,
 }
 pub struct Workspace {
     pub repo: Repo,
@@ -297,7 +297,7 @@ pub struct Workspace {
     last_poll: Instant,
     poll: Option<Receiver<Result<RepoUpdate>>>,
     next_auto_fetch: Instant,
-    auto_fetch: Option<AutoFetch>,
+    auto_fetches: HashMap<PathBuf, AutoFetch>,
     pub split_diff: bool,
     pub merge_files: FileList,
     pub scroll_to_wip: bool,
@@ -413,7 +413,7 @@ impl Workspace {
             last_poll: Instant::now(),
             poll: None,
             next_auto_fetch: Instant::now() + AUTO_FETCH_INTERVAL,
-            auto_fetch: None,
+            auto_fetches: HashMap::new(),
             split_diff: false,
             merge_files: FileList::default(),
             scroll_to_wip: false,
@@ -516,6 +516,7 @@ impl Workspace {
                     }
                 }
                 self.remember_draft();
+                let switched = self.repo.root != repo.root;
                 self.repo = repo;
                 self.reveal_active_tab = true;
                 self.log_activity("Open repository", "");
@@ -536,6 +537,15 @@ impl Workspace {
                 self.select_default();
                 if let Some(comparison) = self.inactive_comparisons.remove(&self.repo.root) {
                     self.view = View::Compare(comparison);
+                }
+                if switched && self.shot.is_none() && !self.repo.remotes.is_empty() {
+                    self.next_auto_fetch = Instant::now() + AUTO_FETCH_INTERVAL;
+                    // Repeated visits to one repository must not race to update its refs.
+                    if let Some(fetch) = self.auto_fetches.get_mut(&self.repo.root) {
+                        fetch.queued += 1;
+                    } else {
+                        self.start_auto_fetch(self.repo.root.clone(), 0);
+                    }
                 }
                 self.save();
             }
@@ -1291,25 +1301,24 @@ impl Workspace {
             }
         };
         let pending_fetch = self
-            .auto_fetch
-            .as_ref()
-            .filter(|fetch| {
-                fetch.root == root
-                    && matches!(
-                        operation,
-                        Operation::Git(
-                            Action::Fetch
-                                | Action::AddRemote
-                                | Action::DeleteRemoteBranch
-                                | Action::Pull
-                                | Action::FastForwardBranch
-                                | Action::Push
-                                | Action::EditRemote
-                                | Action::RenameRemote
-                                | Action::DeleteRemote,
-                            _
-                        )
+            .auto_fetches
+            .get(&root)
+            .filter(|_| {
+                matches!(
+                    operation,
+                    Operation::Git(
+                        Action::Fetch
+                            | Action::AddRemote
+                            | Action::DeleteRemoteBranch
+                            | Action::Pull
+                            | Action::FastForwardBranch
+                            | Action::Push
+                            | Action::EditRemote
+                            | Action::RenameRemote
+                            | Action::DeleteRemote,
+                        _
                     )
+                )
             })
             .map(|fetch| fetch.result.clone());
         let name = operation.label().to_owned();
@@ -1823,54 +1832,60 @@ impl Workspace {
         true
     }
 
+    fn start_auto_fetch(&mut self, root: PathBuf, queued: usize) {
+        let result = Arc::new(OnceLock::new());
+        self.auto_fetches.insert(
+            root.clone(),
+            AutoFetch {
+                result: result.clone(),
+                queued,
+            },
+        );
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = result.set(git::console_output(
+                &root,
+                &[
+                    "-c",
+                    "credential.interactive=false",
+                    "fetch",
+                    "--all",
+                    "--prune",
+                    "--no-write-fetch-head",
+                    "--recurse-submodules",
+                    "--quiet",
+                ],
+                None,
+            ));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn poll_auto_fetch(&mut self, now: Instant) {
-        if let Some((root, result)) = self
-            .auto_fetch
-            .as_ref()
-            .and_then(|f| Some((&f.root, f.result.get()?)))
-        {
-            if self.poll.is_none() {
-                let active = *root == self.repo.root;
-                let failure = result
-                    .as_ref()
-                    .err()
-                    .map(|e| LogEntry::new(root, "Auto-fetch", e, true));
-                self.auto_fetch = None;
-                if let Some(entry) = failure {
-                    self.record_log(entry);
-                }
-                if active {
-                    self.refresh_in_background();
-                }
+        let completed: Vec<_> = self
+            .auto_fetches
+            .extract_if(|root, fetch| {
+                fetch.result.get().is_some() && (root != &self.repo.root || self.poll.is_none())
+            })
+            .collect();
+        for (root, fetch) in completed {
+            if let Some(Err(e)) = fetch.result.get() {
+                self.record_log(LogEntry::new(&root, "Auto-fetch", e, true));
+            }
+            if root == self.repo.root {
+                self.refresh_in_background();
+            }
+            if fetch.queued > 0 {
+                self.start_auto_fetch(root, fetch.queued - 1);
             }
         }
         if now >= self.next_auto_fetch {
             self.next_auto_fetch = now + AUTO_FETCH_INTERVAL;
-            if self.auto_fetch.is_none() && !self.busy() && !self.repo.remotes.is_empty() {
-                let root = self.repo.root.clone();
-                let result = Arc::new(OnceLock::new());
-                self.auto_fetch = Some(AutoFetch {
-                    root: root.clone(),
-                    result: result.clone(),
-                });
-                let ctx = self.ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = result.set(git::console_output(
-                        &root,
-                        &[
-                            "-c",
-                            "credential.interactive=false",
-                            "fetch",
-                            "--all",
-                            "--prune",
-                            "--no-write-fetch-head",
-                            "--recurse-submodules",
-                            "--quiet",
-                        ],
-                        None,
-                    ));
-                    ctx.request_repaint();
-                });
+            if !self.auto_fetches.contains_key(&self.repo.root)
+                && !self.busy()
+                && !self.repo.remotes.is_empty()
+            {
+                self.start_auto_fetch(self.repo.root.clone(), 0);
             }
         }
         self.ctx

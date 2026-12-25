@@ -1,6 +1,7 @@
 GitGui
 
 Lucide 1.8.0 icon outlines, with the Lucide v0 GitHub and GitLab icons and Lucide Lab bucket.
+The section header variants use slightly thicker outlines.
 https://lucide.dev/
 
 ISC License
@@ -214,7 +215,7 @@ zmij 1.0.23
 zune-core 0.5.3
 zune-jpeg 0.5.15
 
-Open Sans Regular and Bold 1.10
+Open Sans Regular, SemiBold and Bold 1.10
 Digitized data copyright © 2010-2011, Google Corporation.
 Apache License, Version 2.0
 

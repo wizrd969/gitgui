@@ -125,10 +125,6 @@ impl FileList {
             vec2(ui.available_width(), 32.),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                if !ui.is_enabled() {
-                    // Dim the whole selector, including the white lettering of disabled buttons.
-                    ui.multiply_opacity(0.5);
-                }
                 ui.set_min_height(32.);
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().button_padding = vec2(4., 2.);
