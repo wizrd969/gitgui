@@ -8699,6 +8699,56 @@ fn graph_stashes_share_their_base_and_open_the_saved_files() {
 }
 
 #[test]
+fn toolbar_pop_prefers_the_selection_then_the_latest_stash_on_this_branch() {
+    let tmp = temp();
+    let p = tmp.path();
+    init(p);
+    change(p, "file", "base", "Base");
+    for draft in ["older", "selected: draft"] {
+        fs::write(p.join("file"), draft).unwrap();
+        git(p, &["stash", "push", "-m", draft]).unwrap();
+    }
+    fs::write(p.join("file"), "latest").unwrap();
+    git(p, &["stash", "push"]).unwrap();
+    git(p, &["switch", "-c", "main-next"]).unwrap();
+    fs::write(p.join("file"), "other branch").unwrap();
+    git(p, &["stash", "push", "-m", "other branch"]).unwrap();
+    git(p, &["switch", "main"]).unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = Workspace::new(&ctx, Some(p.into()), Some(p.join("frame.png")));
+    click_label(&mut app, &ctx, "STASHES");
+    let sidebar = egui::containers::panel::PanelState::load(&ctx, "references".into())
+        .unwrap()
+        .rect;
+    let select_stash = |app: &mut Workspace, label| {
+        let pos = label_position(&frame(app, &ctx, vec![]), sidebar, label);
+        click(app, &ctx, pos.x, pos.y);
+    };
+    select_stash(&mut app, "selected: draft");
+    assert_eq!(app.selected, app.repo.stashes[2].id);
+    for expected in ["selected: draft", "latest", "older"] {
+        click_toolbar(&mut app, &ctx, "pop");
+        wait_for_job(&mut app);
+        assert_eq!(fs::read_to_string(p.join("file")).unwrap(), expected);
+        git(p, &["restore", "file"]).unwrap();
+        app.refresh(false);
+    }
+
+    click_toolbar(&mut app, &ctx, "pop");
+    assert!(!app.busy() && app.dialog.is_none());
+    assert_eq!(app.repo.stashes.len(), 1);
+    assert_eq!(fs::read(p.join("file")).unwrap(), b"base");
+    app.notifications = Default::default(); // The three success messages cover the sidebar.
+    select_stash(&mut app, "other branch");
+    assert_eq!(app.selected, app.repo.stashes[0].id);
+    click_toolbar(&mut app, &ctx, "pop");
+    wait_for_job(&mut app);
+    assert_eq!(fs::read(p.join("file")).unwrap(), b"other branch");
+    assert!(app.repo.stashes.is_empty());
+}
+
+#[test]
 fn stash_questions_depend_on_local_changes_and_keep_the_selected_stash() {
     let tmp = temp();
     let p = tmp.path();

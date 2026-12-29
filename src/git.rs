@@ -595,18 +595,18 @@ pub struct Stash {
     pub id: String,
     pub index_commit: String,
     pub untracked: Option<String>,
+    pub branch: String,
     pub message: String,
 }
 
 impl Stash {
-    fn message_text(subject: &str) -> &str {
+    fn split_subject(subject: &str) -> (&str, &str) {
         subject
             .strip_prefix("On ")
             .or_else(|| subject.strip_prefix("WIP on "))
             .and_then(|s| s.split_once(": "))
-            .map(|(_, s)| s)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(subject)
+            .filter(|(_, message)| !message.is_empty())
+            .unwrap_or(("", subject))
     }
 
     fn list(root: &Path) -> Result<Vec<Self>> {
@@ -629,12 +629,13 @@ impl Stash {
                 let parents = txt(f[2]);
                 let mut snapshots = parents.split_whitespace().skip(1);
                 let subject = txt(f[3]);
-                let message = Self::message_text(&subject);
+                let (branch, message) = Self::split_subject(&subject);
                 Some(Self {
                     selector: txt(f[0]),
                     id: txt(f[1]),
                     index_commit: snapshots.next()?.into(),
                     untracked: snapshots.next().map(str::to_owned),
+                    branch: branch.into(),
                     message: message.into(),
                 })
             })

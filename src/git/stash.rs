@@ -112,8 +112,9 @@ pub fn apply_stash(root: &Path, args: &[&str], id: &str, allow_dirty: bool) -> R
         &["show", "-s", "--no-show-signature", "--format=%B", id, "--"],
     )
     .unwrap_or_default();
+    let (_, message) = Stash::split_subject(&message);
     let restore = StashRestore {
-        message: Stash::message_text(&message).into(),
+        message: message.into(),
         head,
         branch,
         auto_merge: fs::read_to_string(dir.join("AUTO_MERGE")).ok(),

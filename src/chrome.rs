@@ -541,6 +541,13 @@ impl Workspace {
             let action_width = if width < 700. { 26. } else { 48. };
             let group_width = labels.len() as f32 * action_width + 2. * 7. + 14.;
             ui.add_space(((width - group_width) / 2.).max(4.));
+            let stashes = &self.repo.stashes;
+            let selected_stash = stashes.iter().position(|s| s.id == self.selected);
+            let pop_target = selected_stash.or_else(|| {
+                stashes
+                    .iter()
+                    .position(|s| !s.branch.is_empty() && s.branch == self.repo.branch)
+            });
             for (i, (k, caption)) in labels.into_iter().enumerate() {
                 if matches!(i, 2 | 4) {
                     let (r, _) = frame(ui, vec2(7., 36.), Sense::hover());
@@ -555,7 +562,7 @@ impl Workspace {
                     0 => !self.undo.is_empty(),
                     1 => !self.redo.is_empty(),
                     5 => !self.repo.changes.is_empty() && !self.repo.head.is_empty(),
-                    6 => !self.repo.stashes.is_empty(),
+                    6 => pop_target.is_some(),
                     _ => !self.repo.root.as_os_str().is_empty(),
                 };
                 let (caption, spin) = match active_button {
@@ -592,10 +599,16 @@ impl Workspace {
                     }
                     4 => "Create a branch at the selected commit".into(),
                     5 => "Stash working changes".into(),
-                    _ => "Apply and remove the latest stash".into(),
+                    _ if selected_stash.is_some() => "Apply and remove the selected stash".into(),
+                    _ => "Apply and remove the latest stash on this branch".into(),
+                };
+                let disabled_tip = if i == 6 && !enabled && !self.repo.stashes.is_empty() {
+                    "Pop · Select a stash first. None were saved on this branch."
+                } else {
+                    caption
                 };
                 if b.on_hover_text(tip)
-                    .on_disabled_hover_text(caption)
+                    .on_disabled_hover_text(disabled_tip)
                     .clicked()
                 {
                     match i {
@@ -605,7 +618,12 @@ impl Workspace {
                         3 => self.transfer(Action::Push),
                         4 => self.form(Action::Branch, None),
                         5 => self.stash_working_changes(),
-                        _ => self.form(Action::Pop, Some("stash@{0}")),
+                        _ => {
+                            if let Some(index) = pop_target {
+                                let selector = self.repo.stashes[index].selector.clone();
+                                self.form(Action::Pop, Some(&selector));
+                            }
+                        }
                     }
                 }
                 if i == 2 {
