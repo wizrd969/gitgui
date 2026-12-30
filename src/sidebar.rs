@@ -694,17 +694,19 @@ impl Workspace {
                 )
             };
             let mut name = layout_name(name_width);
-            if name.size().x <= name_width {
-                paint_tracking_badge(
+            let show_hint = if name.size().x <= name_width {
+                let badge = paint_tracking_badge(
                     &p,
                     badge_right,
                     counts,
                     mix(CYAN, Color32::WHITE, 0.75),
                     mix(CANVAS, CYAN, 0.25),
                 );
+                name.elided || ui.rect_contains_pointer(badge)
             } else {
                 name = layout_name(available);
-            }
+                true
+            };
             if name.size().x <= available {
                 p.galley_with_override_text_color(start - vec2(0., name.size().y / 2.), name, ink);
             }
@@ -715,12 +717,21 @@ impl Workspace {
                     reference.tracking_hint(),
                 )
             });
+            if !show_hint {
+                return res;
+            }
             res.on_hover_ui(|ui| {
                 ui.label(reference.tracking_hint());
             })
         } else {
-            text(&p, start, Align2::LEFT_CENTER, label, 12., ink);
-            res.on_hover_text(label)
+            let name = p.text(start, Align2::LEFT_CENTER, label, font(12.), ink);
+            if reference.is_some_and(|branch| branch.kind != RefType::Tag)
+                && name.right() <= ref_menu_button_rect(r).left()
+            {
+                res
+            } else {
+                res.on_hover_text(label)
+            }
         }
     }
     fn ref_row(&mut self, ui: &mut Ui, r: &Reference, depth: usize) {

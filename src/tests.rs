@@ -4859,7 +4859,10 @@ fn remote_icon_hover_names_the_remote_and_branch_in_compact_and_expanded_badges(
     .unwrap();
     let ctx = egui::Context::default();
     let mut app = Workspace::new(&ctx, Some(root.into()), Some(root.join("frame.png")));
-    ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
     let view = frame(&mut app, &ctx, vec![]);
     let side = egui::containers::panel::PanelState::load(&ctx, "references".into()).unwrap();
     let graph = egui::Rect::from_min_max(side.rect.right_top(), ctx.screen_rect().right_bottom());
@@ -4878,6 +4881,22 @@ fn remote_icon_hover_names_the_remote_and_branch_in_compact_and_expanded_badges(
     label_position(&hovered, graph, hint);
     let away = hover(&mut app, label_position(&view, graph, "Shared tip"));
     assert!(find_label(&away, graph, hint).is_none());
+    for name in ["main", "work"] {
+        let row = label_position(&view, side.rect, name);
+        let hovered = hover(&mut app, row);
+        let copies = hovered.shapes.iter().filter(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if side.rect.contains(t.pos) && t.galley.text() == name)
+        }).count();
+        assert_eq!(copies, 1, "sidebar repeats {name} in a tooltip");
+    }
+    change(root, "notes", "two", "Local change");
+    assert!(app.refresh(false));
+    let view = frame(&mut app, &ctx, vec![]);
+    let tracking = "main tracks team/fork/topic/work\n1 to push · 0 to pull";
+    for (target, show) in [("main", false), ("1 ↑", true)] {
+        let hovered = hover(&mut app, label_position(&view, side.rect, target));
+        assert_eq!(find_label(&hovered, side.rect, tracking).is_some(), show);
+    }
 }
 
 #[test]
